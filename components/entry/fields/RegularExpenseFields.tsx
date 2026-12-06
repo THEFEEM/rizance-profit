@@ -1,18 +1,15 @@
-import { CategoryGrid } from "@/components/CategoryGrid";
+import type { ReactNode } from "react";
 import { EntryField } from "@/components/entry/EntryField";
 import { EntryOptionButton } from "@/components/entry/EntryOptionButton";
 import {
-  EXPENSE_CATEGORY_GRID_OPTIONS,
   PAYMENT_METHOD_LABELS,
   PAYMENT_METHODS,
-  type ExpenseCategoryKey,
   type PaymentMethod,
   type PayerKind,
 } from "@/types";
 
 export function RegularExpenseFields({
-  category,
-  onCategoryChange,
+  categoryPicker,
   paymentMethod,
   onPaymentMethodChange,
   note,
@@ -28,8 +25,7 @@ export function RegularExpenseFields({
   payerName = "",
   onPayerNameChange,
 }: {
-  category: ExpenseCategoryKey;
-  onCategoryChange: (v: ExpenseCategoryKey) => void;
+  categoryPicker: ReactNode;
   paymentMethod: PaymentMethod;
   onPaymentMethodChange: (v: PaymentMethod) => void;
   note: string;
@@ -47,16 +43,7 @@ export function RegularExpenseFields({
 }) {
   return (
     <>
-      <div>
-        <p className="mb-1.5 text-xs text-rz-muted">ประเภทรายจ่าย</p>
-        <CategoryGrid
-          options={EXPENSE_CATEGORY_GRID_OPTIONS}
-          value={category}
-          onChange={onCategoryChange}
-          columns={2}
-          accent="green"
-        />
-      </div>
+      {categoryPicker}
 
       <div>
         <p className="mb-1.5 text-xs text-rz-muted">จ่ายด้วย</p>

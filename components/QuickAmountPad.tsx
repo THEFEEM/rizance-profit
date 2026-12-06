@@ -40,6 +40,7 @@ export function QuickAmountPad({
   accent = "green",
   saveTone,
   beforeSave,
+  onDone,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -50,6 +51,7 @@ export function QuickAmountPad({
   saveTone?: "green" | "amber" | "red" | "rose" | "blue";
   /** Rendered full-width above the save button (e.g. payment method toggle). */
   beforeSave?: ReactNode;
+  onDone?: () => void;
 }) {
   const press = (k: Key) => onChange(applyKey(value, k));
   const canSave = !!value && Number(value) > 0 && !saving;
@@ -94,11 +96,11 @@ export function QuickAmountPad({
       {beforeSave ? <div className="col-span-4 px-1">{beforeSave}</div> : null}
       <button
         type="button"
-        onClick={() => canSave && onSave()}
-        disabled={!canSave}
+        onClick={onDone ?? (() => canSave && onSave())}
+        disabled={onDone ? saving : !canSave}
         className={`tap-target col-span-2 flex h-16 items-center justify-center rounded-[11px] text-[15px] font-medium transition-opacity ${saveActive}`}
       >
-        {saving ? "Saving…" : saveLabel}
+        {onDone ? "เสร็จ" : saving ? "Saving…" : saveLabel}
       </button>
     </div>
   );

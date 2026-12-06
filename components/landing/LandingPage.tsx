@@ -2,11 +2,9 @@ import Link from "next/link";
 import Image from "next/image";
 import { StickyHeader } from "./StickyHeader";
 import { HeroSection } from "./HeroSection";
-import { TrustStrip } from "./TrustStrip";
 import { CapabilitiesGrid } from "./CapabilitiesGrid";
 import { DashboardShowcase } from "./DashboardShowcase";
 import { ModesTabs } from "./ModesTabs";
-import { StatsRow } from "./StatsRow";
 import { PricingPreview } from "./PricingPreview";
 import { FaqAccordion } from "./FaqAccordion";
 import { ContactFeedbackSection } from "./ContactFeedbackSection";
@@ -22,11 +20,9 @@ export function LandingPage() {
 
       <main>
         <HeroSection />
-        <TrustStrip />
-        <CapabilitiesGrid />
         <DashboardShowcase />
+        <CapabilitiesGrid />
         <ModesTabs />
-        <StatsRow />
         <PricingPreview />
         <FaqAccordion />
         <ContactFeedbackSection />
@@ -44,7 +40,7 @@ export function LandingPage() {
           <div className="text-[12.5px] text-[var(--rz-muted)]">
             © {new Date().getFullYear()} Rizance — สร้างขึ้นเพื่อผู้ประกอบการรายย่อย
           </div>
-          <div className="flex gap-6">
+          <div className="flex max-w-full flex-wrap gap-x-6 gap-y-3">
             <a href="#features" className={`rounded-md text-[13px] text-[var(--rz-muted)] transition-colors hover:text-[var(--rz-text)] ${focusRing}`}>
               ฟีเจอร์
             </a>

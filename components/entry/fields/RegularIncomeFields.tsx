@@ -1,17 +1,14 @@
-import { CategoryGrid } from "@/components/CategoryGrid";
+import type { ReactNode } from "react";
 import { EntryField } from "@/components/entry/EntryField";
 import { EntryOptionButton } from "@/components/entry/EntryOptionButton";
 import {
-  INCOME_CATEGORY_GRID_OPTIONS,
   PAYMENT_METHOD_LABELS,
   PAYMENT_METHODS,
-  type IncomeCategoryKey,
   type PaymentMethod,
 } from "@/types";
 
 export function RegularIncomeFields({
-  category,
-  onCategoryChange,
+  categoryPicker,
   paymentMethod,
   onPaymentMethodChange,
   note,
@@ -21,8 +18,7 @@ export function RegularIncomeFields({
   maxDate,
   disabled = false,
 }: {
-  category: IncomeCategoryKey;
-  onCategoryChange: (v: IncomeCategoryKey) => void;
+  categoryPicker: ReactNode;
   paymentMethod: PaymentMethod;
   onPaymentMethodChange: (v: PaymentMethod) => void;
   note: string;
@@ -34,16 +30,7 @@ export function RegularIncomeFields({
 }) {
   return (
     <>
-      <div>
-        <p className="mb-1.5 text-xs text-rz-muted">ประเภทรายรับ</p>
-        <CategoryGrid
-          options={INCOME_CATEGORY_GRID_OPTIONS}
-          value={category}
-          onChange={onCategoryChange}
-          columns={3}
-          accent="green"
-        />
-      </div>
+      {categoryPicker}
 
       <div>
         <p className="mb-1.5 text-xs text-rz-muted">ช่องทางรับเงิน</p>

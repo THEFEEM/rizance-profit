@@ -176,9 +176,15 @@ export async function POST(req: NextRequest, context: RouteContext) {
   };
 
   if (typeof imageBase64 === "string" && imageBase64.trim() !== "") {
+    if (mediaType != null && mediaType !== "image/jpeg" && mediaType !== "image/png") {
+      return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
+    }
     const activePlan = await getActiveSubscriptionPlan(user.id);
     const scope = resolveTokenScope("booth", activePlan, boothId);
-    const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
+    const action = scope === "free" && slipType !== "transfer" && kind !== "income"
+      ? "scan_receipt"
+      : "scan_slip";
+    const check = await checkAndDeductTokens(user.id, scope, action);
     if (!check.allowed) {
       return tokenQuotaExceededResponse(check);
     }
@@ -199,14 +205,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
   const trimmed = text.trim();
 
-  await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
-
   const activePlan = await getActiveSubscriptionPlan(user.id);
   const scope = resolveTokenScope("booth", activePlan, boothId);
   const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
   if (!check.allowed) {
     return tokenQuotaExceededResponse(check);
   }
+
+  await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
 
   const action = await parseBoothUserMessage(user.id, boothId, trimmed, today());
 

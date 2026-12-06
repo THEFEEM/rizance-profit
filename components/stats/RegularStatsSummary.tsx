@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import {
   categoryBreakdown,
@@ -58,7 +59,7 @@ function toCategoryProgressRows(
   return items
     .map((item) => ({
       category: item.category,
-      label: labelFn(item.category),
+      label: item.label ?? labelFn(item.category),
       icon: iconFn(item.category),
       amount: item.amount,
       count: item.count,
@@ -68,11 +69,11 @@ function toCategoryProgressRows(
 }
 
 function groupEntriesByCategory(
-  entries: { id: string; category: string; entryDate: string; amount: string; note: string | null }[],
+  entries: { id: string; category: string; shopCategoryId?: string; entryDate: string; amount: string; note: string | null }[],
 ): Record<string, CategoryBreakdownEntry[]> {
   const map: Record<string, CategoryBreakdownEntry[]> = {};
   for (const e of entries) {
-    (map[e.category] ??= []).push({
+    (map[e.shopCategoryId ?? e.category] ??= []).push({
       id: e.id,
       entryDate: e.entryDate,
       amount: e.amount,
@@ -99,9 +100,6 @@ export async function RegularStatsSummary({
     periodIncomes,
     periodExpenses,
     dailySeries,
-    shopSplit,
-    shopWithdrawals,
-    onHand,
   ] = await Promise.all([
     periodSummary(user.id, period),
     periodIncomeByCashTransfer(user.id, start, end),
@@ -110,9 +108,6 @@ export async function RegularStatsSummary({
     listIncomeInPeriod(user.id, start, end),
     listExpenseInPeriod(user.id, start, end),
     dailyProfitSeries(user.id, start, end),
-    shopSplitProfit(user.id, start, end),
-    shopMemberProfitWithdrawable(user.id),
-    computeShopOnHand(user.id),
   ]);
 
   const totalIncome = periodData.income;
@@ -226,24 +221,38 @@ export async function RegularStatsSummary({
         )}
       </div>
 
-      {shopSplit && (
-        <>
-          <SplitProfitCard
-            split={shopSplit}
-            currency={user.currency}
-            accent="green"
-            periodLabel={PERIOD_LABELS[period]}
-            shopWithdrawals={shopWithdrawals}
-          />
-          <ShopProfitWithdrawalSection
-            userId={user.id}
-            currency={user.currency}
-            onHand={onHand}
-            members={shopWithdrawals}
-          />
-          <ShopAdvanceCreditorsTeaser userId={user.id} currency={user.currency} />
-        </>
-      )}
+      <Suspense fallback={null}>
+        <ShopPartnerStats user={user} period={period} />
+      </Suspense>
+    </>
+  );
+}
+
+async function ShopPartnerStats({ user, period }: { user: User; period: StatsPeriodKey }) {
+  const { start, end } = periodRange(period);
+  const shopSplit = await shopSplitProfit(user.id, start, end);
+  if (!shopSplit) return null;
+
+  const [shopWithdrawals, onHand] = await Promise.all([
+    shopMemberProfitWithdrawable(user.id),
+    computeShopOnHand(user.id),
+  ]);
+  return (
+    <>
+      <SplitProfitCard
+        split={shopSplit}
+        currency={user.currency}
+        accent="green"
+        periodLabel={PERIOD_LABELS[period]}
+        shopWithdrawals={shopWithdrawals}
+      />
+      <ShopProfitWithdrawalSection
+        userId={user.id}
+        currency={user.currency}
+        onHand={onHand}
+        members={shopWithdrawals}
+      />
+      <ShopAdvanceCreditorsTeaser userId={user.id} currency={user.currency} />
     </>
   );
 }

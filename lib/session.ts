@@ -1,7 +1,6 @@
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySession } from "@/lib/jwt";
-import { findUserById } from "@/lib/queries";
 import type { User } from "@/types";
 
 /**
@@ -26,5 +25,7 @@ export async function getUserId(req?: NextRequest): Promise<string | null> {
 export async function getCurrentUser(): Promise<User | null> {
   const userId = await getUserId();
   if (!userId) return null;
+  // Public pages can render for guests without initializing the database.
+  const { findUserById } = await import("@/lib/queries");
   return findUserById(userId);
 }

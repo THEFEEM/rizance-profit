@@ -1,7 +1,12 @@
 "use client";
 
+import { ShopCategoryPicker } from "@/components/entry/ShopCategoryPicker";
+import type { ShopCategory } from "@/lib/shop-categories";
+import { INCOME_CATEGORY_GRID_OPTIONS, EXPENSE_CATEGORY_GRID_OPTIONS } from "@/types";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatTyped } from "@/components/QuickAmountPad";
+import { currencySymbol } from "@/lib/money";
 import { AmountPadSection } from "@/components/entry/AmountPadSection";
 import { EntryFormLayout } from "@/components/entry/EntryFormLayout";
 import { EntryPageHeader } from "@/components/entry/EntryPageHeader";
@@ -16,9 +21,7 @@ import { apiFetch } from "@/lib/api-client";
 import { today } from "@/lib/date";
 import type {
   Expense,
-  ExpenseCategoryKey,
   Income,
-  IncomeCategoryKey,
   MoneyTransfer,
   PaymentMethod,
   PayerKind,
@@ -33,6 +36,8 @@ function mergeShopEntries(incomes: Income[], expenses: Expense[]): EntryRow[] {
       amount: e.amount,
       note: e.note,
       category: e.category,
+      shopCategoryName: e.shopCategoryName,
+      shopCategoryId: e.shopCategoryId,
       paymentMethod: e.paymentMethod as PaymentMethod | undefined,
       createdAt: e.createdAt,
     })),
@@ -42,6 +47,8 @@ function mergeShopEntries(incomes: Income[], expenses: Expense[]): EntryRow[] {
       amount: e.amount,
       note: e.note,
       category: e.category,
+      shopCategoryName: e.shopCategoryName,
+      shopCategoryId: e.shopCategoryId,
       paymentMethod: (e.paymentMethod ?? "cash") as PaymentMethod,
       createdAt: e.createdAt,
     })),
@@ -50,14 +57,24 @@ function mergeShopEntries(incomes: Income[], expenses: Expense[]): EntryRow[] {
   return rows.slice(0, 20);
 }
 
+function countDefaultCategories(entries: (Income | Expense)[]) {
+  const counts: Record<string, number> = {};
+  for (const entry of entries) {
+    if (!entry.shopCategoryId) counts[entry.category] = (counts[entry.category] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function ShopEntryForm({
   initialTab,
+  initialCategories,
   incomes,
   expenses,
   transfers,
   currency = "THB",
 }: {
   initialTab?: string | null;
+  initialCategories: ShopCategory[];
   incomes: Income[];
   expenses: Expense[];
   transfers: MoneyTransfer[];
@@ -66,13 +83,32 @@ export function ShopEntryForm({
   const router = useRouter();
   const [tab, setTab] = useState<EntryTab>(() => parseEntryTab(initialTab, { shop: true }));
   const [raw, setRaw] = useState("");
+  const [padOpen, setPadOpen] = useState(false);
+  const [categories, setCategories] = useState(initialCategories);
 
-  const [incomeCategory, setIncomeCategory] = useState<IncomeCategoryKey>("storefront");
+  function updateCategory(category: ShopCategory) {
+    setCategories(previous => [...previous.filter(c => c.id !== category.id), category]);
+    router.refresh();
+  }
+
+  function categoryPayload(value: string) {
+    return categories.some(category => category.id === value)
+      ? { shopCategoryId: value }
+      : { category: value };
+  }
+
+  function trackCategory(value: string) {
+    setCategories(previous => previous.map(category =>
+      category.id === value ? { ...category, uses: category.uses + 1 } : category,
+    ));
+  }
+
+  const [incomeCategory, setIncomeCategory] = useState<string>("storefront");
   const [incomePaymentMethod, setIncomePaymentMethod] = useState<PaymentMethod>("cash");
   const [incomeNote, setIncomeNote] = useState("");
   const [incomeDate, setIncomeDate] = useState(today());
 
-  const [expenseCategory, setExpenseCategory] = useState<ExpenseCategoryKey>("materials");
+  const [expenseCategory, setExpenseCategory] = useState<string>("materials");
   const [expensePaymentMethod, setExpensePaymentMethod] = useState<PaymentMethod>("cash");
   const [expenseNote, setExpenseNote] = useState("");
   const [expenseDate, setExpenseDate] = useState(today());
@@ -93,6 +129,7 @@ export function ShopEntryForm({
 
   function switchTab(next: EntryTab) {
     if (next !== tab) {
+      setPadOpen(false);
       setRaw("");
       setError(null);
       setTab(next);
@@ -108,13 +145,14 @@ export function ShopEntryForm({
         method: "POST",
         body: JSON.stringify({
           amount: Number(raw),
-          category: incomeCategory,
+          ...categoryPayload(incomeCategory),
           paymentMethod: incomePaymentMethod,
           note: incomeNote.trim() || undefined,
           entryDate: incomeDate,
         }),
       });
       if (res.ok) {
+        trackCategory(incomeCategory);
         setRaw("");
         router.refresh();
       } else {
@@ -130,7 +168,7 @@ export function ShopEntryForm({
         method: "POST",
         body: JSON.stringify({
           amount: Number(raw),
-          category: expenseCategory,
+          ...categoryPayload(expenseCategory),
           paymentMethod: expensePaymentMethod,
           note: expenseNote.trim() || undefined,
           entryDate: expenseDate,
@@ -140,6 +178,7 @@ export function ShopEntryForm({
         }),
       });
       if (res.ok) {
+        trackCategory(expenseCategory);
         setRaw("");
         router.refresh();
       } else {
@@ -171,8 +210,12 @@ export function ShopEntryForm({
 
   return (
     <EntryFormLayout
+      haptics
       pad={
         <AmountPadSection
+          expanded={padOpen}
+          amountInForm={!isTransfer}
+          onToggle={setPadOpen}
           raw={raw}
           onChange={setRaw}
           onSave={save}
@@ -197,10 +240,33 @@ export function ShopEntryForm({
       />
 
       <div className="flex flex-col gap-3 px-4 pb-4">
+        {!isTransfer && (
+          <button
+            type="button"
+            aria-expanded={padOpen}
+            disabled={saving}
+            onClick={() => setPadOpen(open => !open)}
+            className="tap-target flex min-h-12 items-center justify-between gap-2 rounded-xl border border-rz-border bg-rz-card px-3 py-2 text-rz-text"
+          >
+            <span className="text-sm text-rz-muted">จำนวนเงิน</span>
+            <span className="rz-tabular break-all text-xl font-medium">{currencySymbol(currency)}{formatTyped(raw) || "0"}</span>
+          </button>
+        )}
         {isIncome ? (
           <RegularIncomeFields
-            category={incomeCategory}
-            onCategoryChange={setIncomeCategory}
+            categoryPicker={
+              <ShopCategoryPicker
+                onOpen={() => setPadOpen(false)}
+                kind="income"
+                defaults={INCOME_CATEGORY_GRID_OPTIONS}
+                defaultUses={countDefaultCategories(incomes)}
+                categories={categories}
+                value={incomeCategory}
+                onSelect={setIncomeCategory}
+                onChange={updateCategory}
+                disabled={saving}
+              />
+            }
             paymentMethod={incomePaymentMethod}
             onPaymentMethodChange={setIncomePaymentMethod}
             note={incomeNote}
@@ -223,8 +289,19 @@ export function ShopEntryForm({
           />
         ) : (
           <RegularExpenseFields
-            category={expenseCategory}
-            onCategoryChange={setExpenseCategory}
+            categoryPicker={
+              <ShopCategoryPicker
+                onOpen={() => setPadOpen(false)}
+                kind="expense"
+                defaults={EXPENSE_CATEGORY_GRID_OPTIONS}
+                defaultUses={countDefaultCategories(expenses)}
+                categories={categories}
+                value={expenseCategory}
+                onSelect={setExpenseCategory}
+                onChange={updateCategory}
+                disabled={saving}
+              />
+            }
             paymentMethod={expensePaymentMethod}
             onPaymentMethodChange={setExpensePaymentMethod}
             note={expenseNote}

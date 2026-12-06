@@ -42,7 +42,7 @@ function toCategoryRows(
   return items
     .map((item) => ({
       category: item.category,
-      label: labelFn(item.category),
+      label: item.label ?? labelFn(item.category),
       icon: iconFn(item.category),
       amount: item.amount,
       count: item.count,

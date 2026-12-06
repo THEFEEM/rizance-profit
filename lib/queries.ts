@@ -1,3 +1,4 @@
+import { InactiveShopCategoryError } from "@/lib/shop-category-queries";
 import type { PoolClient } from "pg";
 import { pool, query } from "@/lib/db";
 import { isUndefinedColumnError } from "@/lib/db-migration-guard";
@@ -65,6 +66,8 @@ const USER_RETURN = `id, email, shop_name, currency, monthly_budget::text AS mon
   google_id, display_name, avatar_url, auth_provider, created_at`;
 
 type IncomeRow = {
+  shop_category_id?: string;
+  shop_category_name?: string;
   id: string;
   amount: string;
   category: string;
@@ -79,6 +82,8 @@ type IncomeRow = {
 function mapIncome(r: IncomeRow): Income {
   return {
     id: r.id,
+    shopCategoryId: r.shop_category_id ?? undefined,
+    shopCategoryName: r.shop_category_name ?? undefined,
     amount: r.amount,
     category: r.category as IncomeCategory,
     paymentMethod: r.payment_method,
@@ -102,6 +107,8 @@ function mapExpense(r: ExpenseRow): Expense {
     r.payer_kind === "member" || r.payer_kind === "external" ? r.payer_kind : null;
   return {
     id: r.id,
+    shopCategoryId: r.shop_category_id ?? undefined,
+    shopCategoryName: r.shop_category_name ?? undefined,
     amount: r.amount,
     category: r.category as ExpenseCategory,
     paymentMethod: r.payment_method,
@@ -245,6 +252,22 @@ export async function createIncome(userId: string, input: IncomeInput): Promise<
   const entryDate = input.entryDate ?? today();
   const category = input.category ?? "storefront";
   const paymentMethod = input.paymentMethod ?? "cash";
+  if (input.shopCategoryId) {
+    const { rows } = await query<IncomeRow>(
+      `WITH selected AS (
+         SELECT id, name FROM shop_categories
+         WHERE user_id = $1 AND id = $7 AND kind = 'income' AND NOT archived FOR SHARE
+       ), inserted AS (
+         INSERT INTO income_entries (user_id, amount, category, payment_method, note, entry_date, shop_category_id)
+         SELECT $1, $2, $3, $4, $5, $6::date, id FROM selected
+         RETURNING *
+       )
+       SELECT inserted.*, selected.name AS shop_category_name FROM inserted JOIN selected ON inserted.shop_category_id = selected.id`,
+      [userId, input.amount.toFixed(2), "other_income", paymentMethod, input.note ?? null, entryDate, input.shopCategoryId],
+    );
+    if (!rows[0]) throw new InactiveShopCategoryError();
+    return mapIncome(rows[0]);
+  }
   const { rows } = await query<IncomeRow>(
     `INSERT INTO income_entries (user_id, amount, category, payment_method, note, entry_date)
      VALUES ($1, $2, $3, $4, $5, $6::date)
@@ -257,10 +280,10 @@ export async function createIncome(userId: string, input: IncomeInput): Promise<
 
 export async function listIncomeByDate(userId: string, date: string): Promise<Income[]> {
   const { rows } = await query<IncomeRow>(
-    `SELECT id, amount, category, note, entry_date::text AS entry_date, created_at,
+    `SELECT entry.id, amount, category, payment_method, note, shop_category_id, custom.name AS shop_category_name, entry_date::text AS entry_date, created_at,
             voided_at, void_reason
-     FROM income_entries
-     WHERE user_id = $1 AND entry_date = $2
+     FROM income_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
+     WHERE entry.user_id = $1 AND entry_date = $2
      ORDER BY created_at DESC`,
     [userId, date],
   );
@@ -273,10 +296,10 @@ export async function listIncomeInPeriod(
   end: string,
 ): Promise<Income[]> {
   const { rows } = await query<IncomeRow>(
-    `SELECT id, amount, category, note, entry_date::text AS entry_date, created_at,
+    `SELECT entry.id, amount, category, payment_method, note, shop_category_id, custom.name AS shop_category_name, entry_date::text AS entry_date, created_at,
             voided_at, void_reason
-     FROM income_entries
-     WHERE user_id = $1 AND entry_date >= $2 AND entry_date <= $3
+     FROM income_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
+     WHERE entry.user_id = $1 AND entry_date >= $2 AND entry_date <= $3
      ORDER BY entry_date DESC, created_at DESC`,
     [userId, start, end],
   );
@@ -328,6 +351,22 @@ export async function createExpense(userId: string, input: ExpenseInput): Promis
   const payerKind = isAdvance ? (input.payerKind ?? "external") : null;
   const paymentMethod = input.paymentMethod ?? "cash";
 
+  if (input.shopCategoryId) {
+    const { rows } = await query<ExpenseRow>(
+      `WITH selected AS (
+         SELECT id, name FROM shop_categories
+         WHERE user_id = $1 AND id = $10 AND kind = 'expense' AND NOT archived FOR SHARE
+       ), inserted AS (
+         INSERT INTO expense_entries (user_id, amount, category, payment_method, note, entry_date, is_advance, payer_name, payer_kind, shop_category_id)
+         SELECT $1, $2, $3, $4, $5, $6::date, $7, $8, $9, id FROM selected
+         RETURNING *
+       )
+       SELECT inserted.*, selected.name AS shop_category_name FROM inserted JOIN selected ON inserted.shop_category_id = selected.id`,
+      [userId, input.amount.toFixed(2), "expense_misc", paymentMethod, input.note ?? null, entryDate, isAdvance, payerName, payerKind, input.shopCategoryId],
+    );
+    if (!rows[0]) throw new InactiveShopCategoryError();
+    return mapExpense(rows[0]);
+  }
   try {
     const { rows } = await query<ExpenseRow>(
       `INSERT INTO expense_entries (user_id, amount, category, payment_method, note, entry_date, is_advance, payer_name, payer_kind)
@@ -377,9 +416,9 @@ export async function createExpense(userId: string, input: ExpenseInput): Promis
 
 export async function listExpenseByDate(userId: string, date: string): Promise<Expense[]> {
   const { rows } = await query<ExpenseRow>(
-    `SELECT id, amount, category, note, entry_date::text AS entry_date, created_at
-     FROM expense_entries
-     WHERE user_id = $1 AND entry_date = $2
+    `SELECT entry.id, amount, category, payment_method, note, shop_category_id, custom.name AS shop_category_name, entry_date::text AS entry_date, created_at
+     FROM expense_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
+     WHERE entry.user_id = $1 AND entry_date = $2
      ORDER BY created_at DESC`,
     [userId, date],
   );
@@ -392,9 +431,9 @@ export async function listExpenseInPeriod(
   end: string,
 ): Promise<Expense[]> {
   const { rows } = await query<ExpenseRow>(
-    `SELECT id, amount, category, note, entry_date::text AS entry_date, created_at
-     FROM expense_entries
-     WHERE user_id = $1 AND entry_date >= $2 AND entry_date <= $3
+    `SELECT entry.id, amount, category, payment_method, note, shop_category_id, custom.name AS shop_category_name, entry_date::text AS entry_date, created_at
+     FROM expense_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
+     WHERE entry.user_id = $1 AND entry_date >= $2 AND entry_date <= $3
      ORDER BY entry_date DESC, created_at DESC`,
     [userId, start, end],
   );
@@ -629,11 +668,12 @@ export async function periodSummary(userId: string, period: PeriodKey): Promise<
 }
 
 function mapBreakdownRows(
-  rows: { category: string; amount: string; count: string }[],
+  rows: { category: string; amount: string; count: string; label?: string }[],
 ): CategoryBreakdownItem[] {
   return rows
     .map((r) => ({
       category: r.category,
+      label: r.label ?? undefined,
       amount: r.amount,
       count: Number(r.count),
     }))
@@ -649,21 +689,21 @@ export async function categoryBreakdown(
 ): Promise<CategoryBreakdown> {
   const [incomeRes, expenseRes] = await Promise.all([
     query<{ category: string; amount: string; count: string }>(
-      `SELECT category,
+      `SELECT COALESCE(entry.shop_category_id::text, entry.category) AS category, custom.name AS label,
               COALESCE(SUM(amount), 0)::text AS amount,
               COUNT(*)::text AS count
-       FROM income_entries
-       WHERE user_id = $1 AND entry_date >= $2 AND entry_date <= $3 AND voided_at IS NULL
-       GROUP BY category`,
+       FROM income_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
+       WHERE entry.user_id = $1 AND entry_date >= $2 AND entry_date <= $3 AND voided_at IS NULL
+       GROUP BY 1, 2`,
       [userId, start, end],
     ),
     query<{ category: string; amount: string; count: string }>(
-      `SELECT category,
+      `SELECT COALESCE(entry.shop_category_id::text, entry.category) AS category, custom.name AS label,
               COALESCE(SUM(amount), 0)::text AS amount,
               COUNT(*)::text AS count
-       FROM expense_entries
-       WHERE user_id = $1 AND entry_date >= $2 AND entry_date <= $3
-       GROUP BY category`,
+       FROM expense_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
+       WHERE entry.user_id = $1 AND entry_date >= $2 AND entry_date <= $3
+       GROUP BY 1, 2`,
       [userId, start, end],
     ),
   ]);

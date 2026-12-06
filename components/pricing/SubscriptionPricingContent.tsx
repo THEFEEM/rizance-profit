@@ -188,9 +188,7 @@ export function SubscriptionPricingContent({ mode }: { mode: AppContextMode }) {
             isActive={activePlan === "event_pass"}
             expiresAt={activePlan === "event_pass" ? activeExpiresAt : null}
             recommended
-            loading={loadingPlan === "event_pass"}
-            subscribeLabel={activePlan === "event_pass" && status?.isExpired ? "ต่ออายุ ฿49" : undefined}
-            onSubscribe={() => handleSubscribe("event_pass")}
+            footnote="ยังไม่เปิดขายรอบใหม่ ใช้เครดิตบัญชีในบูธได้"
           />
         )}
 

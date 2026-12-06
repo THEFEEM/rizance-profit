@@ -59,13 +59,16 @@ export async function POST(req: NextRequest) {
 
   const activePlan = await getActiveSubscriptionPlan(user.id);
   const scope = resolveTokenScope("regular", activePlan);
-  const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
+  const scanKind = kind === "income" ? "income" : "expense";
+  const scanSlipType = slipType === "transfer" ? "transfer" : "receipt";
+  const action = scope === "free" && scanSlipType === "receipt" && scanKind === "expense"
+    ? "scan_receipt"
+    : "scan_slip";
+  const check = await checkAndDeductTokens(user.id, scope, action);
   if (!check.allowed) {
     return tokenQuotaExceededResponse(check);
   }
 
-  const scanKind = kind === "income" ? "income" : "expense";
-  const scanSlipType = slipType === "transfer" ? "transfer" : "receipt";
   const resolvedMediaType = isSupportedMediaType(mediaType) ? mediaType : "image/jpeg";
 
   const userContent =

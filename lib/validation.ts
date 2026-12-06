@@ -90,6 +90,7 @@ const paymentMethod = z.enum(PAYMENT_METHODS).optional();
 export const incomeSchema = z.object({
   amount,
   category: incomeCategory,
+  shopCategoryId: z.string().uuid().optional(),
   paymentMethod,
   note,
   entryDate,
@@ -99,6 +100,7 @@ export const expenseSchema = z
   .object({
     amount,
     category: expenseCategory,
+    shopCategoryId: z.string().uuid().optional(),
     paymentMethod,
     note,
     entryDate,

@@ -11,6 +11,14 @@ export const TOKEN_COSTS = {
 
 export type TokenAction = keyof typeof TOKEN_COSTS;
 
+const FREE_CREDIT_UNIT = 1000;
+
+function actionCost(scope: string, action: TokenAction): number {
+  return scope === "free"
+    ? FREE_CREDIT_UNIT * (action === "scan_receipt" ? 2 : 1)
+    : TOKEN_COSTS[action];
+}
+
 export const PLAN_TOKEN_BUDGETS = {
   free: 60_000,
   personal_plus: 300_000,
@@ -29,9 +37,9 @@ export type TokenBudgetCheckResult =
 
 export type AppContextMode = "regular" | "personal" | "booth" | "project";
 
-export function getCurrentPeriod(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+export function getCurrentPeriod(now = new Date()): string {
+  const bangkok = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  return bangkok.toISOString().slice(0, 7);
 }
 
 export function tokensToCredits(tokensRemaining: number, action: TokenAction): number {
@@ -43,19 +51,21 @@ export function resolveTokenScope(
   plan: string,
   boothId?: string,
 ): string {
-  if (mode === "booth" && boothId) return `booth:${boothId}`;
-  if (mode === "regular" && plan === "business") return "business";
+  // Preserve the previous quota only for accounts with an active legacy pass.
+  if (mode === "booth" && boothId && plan === "event_pass") return `booth:${boothId}`;
+  if (mode === "regular" && (plan === "business" || plan === "business_pro")) return "business";
   if (mode === "personal" && plan === "personal_plus") return "personal_plus";
   return "free";
 }
 
 function budgetPeriod(scope: string): string | null {
-  if (scope === "business" || scope === "personal_plus") return getCurrentPeriod();
+  if (scope === "free" || scope === "business" || scope === "personal_plus") return getCurrentPeriod();
   return null;
 }
 
-function periodKey(scope: string): string {
-  return budgetPeriod(scope) ?? "none";
+function nextFreeReset(period: string): string {
+  const [year, month] = period.split("-").map(Number);
+  return new Date(Date.UTC(year, month, 1, -7)).toISOString();
 }
 
 function tokensTotalForScope(scope: string): number {
@@ -80,9 +90,9 @@ async function ensureBudgetRow(
   client: import("pg").PoolClient,
   userId: string,
   scope: string,
+  period: string | null,
 ): Promise<void> {
-  const period = budgetPeriod(scope);
-  const periodMatch = periodKey(scope);
+  const periodMatch = period ?? "none";
   const total = tokensTotalForScope(scope);
   const expiresAt = scope.startsWith("booth:") ? boothExpiresAt().toISOString() : null;
 
@@ -94,7 +104,8 @@ async function ensureBudgetRow(
        WHERE user_id = $1
          AND scope = $2
          AND COALESCE(period, 'none') = $6
-     )`,
+     )
+     ON CONFLICT DO NOTHING`,
     [userId, scope, total, period, expiresAt, periodMatch],
   );
 }
@@ -103,8 +114,8 @@ async function lockBudgetRow(
   client: import("pg").PoolClient,
   userId: string,
   scope: string,
+  periodMatch: string,
 ): Promise<BudgetRow | null> {
-  const periodMatch = periodKey(scope);
   const { rows } = await client.query<BudgetRow>(
     `SELECT tokens_used, tokens_total, expires_at
      FROM token_budgets
@@ -122,15 +133,17 @@ export async function checkAndDeductTokens(
   scope: string,
   action: TokenAction,
 ): Promise<TokenBudgetCheckResult> {
-  const cost = TOKEN_COSTS[action];
+  const cost = actionCost(scope, action);
+  const period = budgetPeriod(scope);
+  const periodMatch = period ?? "none";
   const client = await pool.connect();
 
   try {
     await client.query("BEGIN");
 
-    await ensureBudgetRow(client, userId, scope);
+    await ensureBudgetRow(client, userId, scope, period);
 
-    const row = await lockBudgetRow(client, userId, scope);
+    const row = await lockBudgetRow(client, userId, scope, periodMatch);
     if (!row) {
       await client.query("ROLLBACK");
       return {
@@ -168,7 +181,6 @@ export async function checkAndDeductTokens(
       };
     }
 
-    const periodMatch = periodKey(scope);
     await client.query(
       `UPDATE token_budgets
        SET tokens_used = tokens_used + $1, updated_at = now()
@@ -184,7 +196,7 @@ export async function checkAndDeductTokens(
     return {
       allowed: true,
       tokensRemaining: remaining,
-      creditsDisplay: tokensToCredits(remaining, action),
+      creditsDisplay: Math.floor(remaining / cost),
     };
   } catch (err) {
     await client.query("ROLLBACK");
@@ -199,32 +211,44 @@ export type TokenBudgetSummary = {
   total: number;
   remaining: number;
   creditsRemaining: Record<TokenAction, number>;
+  freeMonthly?: { remaining: number; total: number; resetsAt: string };
+  expiresAt?: string;
 };
 
 export async function getTokenBudgetSummary(
   userId: string,
   scope: string,
 ): Promise<TokenBudgetSummary> {
+  const period = budgetPeriod(scope);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await ensureBudgetRow(client, userId, scope);
-    const row = await lockBudgetRow(client, userId, scope);
+    await ensureBudgetRow(client, userId, scope, period);
+    const row = await lockBudgetRow(client, userId, scope, period ?? "none");
     await client.query("COMMIT");
 
     const used = row ? Number(row.tokens_used) : 0;
     const total = row ? Number(row.tokens_total) : tokensTotalForScope(scope);
-    const remaining = Math.max(0, total - used);
+    const expiresAt = row?.expires_at ? new Date(row.expires_at).toISOString() : undefined;
+    const remaining = expiresAt && Date.parse(expiresAt) <= Date.now() ? 0 : Math.max(0, total - used);
 
     return {
       used,
       total,
       remaining,
+      expiresAt,
       creditsRemaining: {
-        rizq_chat: tokensToCredits(remaining, "rizq_chat"),
-        scan_slip: tokensToCredits(remaining, "scan_slip"),
-        scan_receipt: tokensToCredits(remaining, "scan_receipt"),
+        rizq_chat: Math.floor(remaining / actionCost(scope, "rizq_chat")),
+        scan_slip: Math.floor(remaining / actionCost(scope, "scan_slip")),
+        scan_receipt: Math.floor(remaining / actionCost(scope, "scan_receipt")),
       },
+      ...(scope === "free" && {
+        freeMonthly: {
+          remaining: Math.floor(remaining / FREE_CREDIT_UNIT),
+          total: total / FREE_CREDIT_UNIT,
+          resetsAt: nextFreeReset(period ?? getCurrentPeriod()),
+        },
+      }),
     };
   } catch (err) {
     await client.query("ROLLBACK");

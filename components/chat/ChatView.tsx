@@ -78,11 +78,15 @@ export function ChatView({
   currency,
   apiBase = "/api/chat",
   variant = "shop",
+  freeMonthly,
+  legacyPass,
 }: {
   initialMessages: ChatMessageRow[];
   currency: string;
   apiBase?: string;
   variant?: "shop" | "personal" | "booth";
+  freeMonthly?: { remaining: number; total: number; resetsAt: string };
+  legacyPass?: { remainingChats: number; expiresAt: string };
 }) {
   const isPersonal = variant === "personal";
   const isBooth = variant === "booth";
@@ -456,8 +460,14 @@ export function ChatView({
       dataContext={isPersonal ? "personal-ai-chat" : isBooth ? "booth-ai-chat" : "ai-chat"}
       pad={
         <ChatInputBar
-          onSend={handleSend}
-          onScan={handleScan}
+          onSend={async (...args) => {
+            try { return await handleSend(...args); }
+            finally { if (freeMonthly || legacyPass) router.refresh(); }
+          }}
+          onScan={async (...args) => {
+            try { return await handleScan(...args); }
+            finally { if (freeMonthly || legacyPass) router.refresh(); }
+          }}
           onScanStart={handleScanStart}
           onScanError={(message) => {
             setMessages((prev) => withoutTempMessages(prev));
@@ -471,6 +481,30 @@ export function ChatView({
       <EntryPageHeader title="Rizq" backLabel="← กลับ" />
 
       <div className="flex flex-col gap-3 px-4 py-4">
+        {freeMonthly && (
+          <div className="rounded-xl border border-rz-border bg-rz-card p-3 text-sm text-rz-text">
+            <p>เครดิต AI ของบัญชีเหลือ {freeMonthly.remaining} / {freeMonthly.total}</p>
+            {isBooth && <p className="text-xs text-rz-muted">ใช้ร่วมกับร้านและบูธอื่นในบัญชีนี้</p>}
+            <p className="text-xs text-rz-muted">
+              ถาม Rizq หรือสแกนสลิป 1 เครดิต · สแกนใบเสร็จ 2 เครดิต
+            </p>
+            <p className="text-xs text-rz-muted">
+              เติมวันที่ {new Date(freeMonthly.resetsAt).toLocaleDateString("th-TH", { timeZone: "Asia/Bangkok" })}
+            </p>
+            {freeMonthly.remaining <= freeMonthly.total * 0.2 && (
+              <p className="mt-2">
+                {freeMonthly.remaining === 0 ? "เครดิตเดือนนี้หมดแล้ว" : "เครดิตใกล้หมด"}{" · "}
+                <button type="button" className="text-rz-green underline" onClick={() => router.push("/entry")}>บันทึกเอง</button>
+              </p>
+            )}
+          </div>
+        )}
+        {legacyPass && (
+          <p className="rounded-xl border border-rz-border bg-rz-card p-3 text-sm text-rz-text">
+            Event Pass เดิม · ถามได้อีก {legacyPass.remainingChats} ครั้ง · หมดอายุ{" "}
+            {new Date(legacyPass.expiresAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}
+          </p>
+        )}
         {messages.length === 0 && <ChatEmptyState />}
         {messages.map((message) => (
           <ChatMessage
@@ -489,10 +523,17 @@ export function ChatView({
           />
         ))}
         {quotaPrompt && (
-          <UpgradePrompt
-            message={quotaPrompt}
-            onUpgrade={() => router.push("/pricing")}
-          />
+          <div>
+            <UpgradePrompt
+              message={quotaPrompt}
+              onUpgrade={() => router.push("/pricing")}
+            />
+            {isBooth && (
+              <button type="button" className="tap-target text-rz-green underline" onClick={() => router.push("/entry")}>
+                บันทึกเอง
+              </button>
+            )}
+          </div>
         )}
         {error && (
           <p className="text-center text-xs text-rz-red" role="alert">
