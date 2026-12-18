@@ -1,0 +1,5 @@
+# demo-1226 — กันค่าจากเครื่อง dev หลุดเข้า build บน Vercel · env ของ prod มาจาก Vercel project settings
+.env*
+!.env.example
+patches/
+scripts/tmp-push-certs/
