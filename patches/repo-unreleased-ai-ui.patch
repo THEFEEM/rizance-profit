@@ -1,0 +1,4015 @@
+diff --git a/app/api/ai/scan-slip/route.ts b/app/api/ai/scan-slip/route.ts
+index a354f74..b3b3881 100644
+--- a/app/api/ai/scan-slip/route.ts
++++ b/app/api/ai/scan-slip/route.ts
+@@ -1,6 +1,20 @@
+ import { NextRequest, NextResponse } from "next/server";
+ import { scanSlip } from "@/lib/ai-slip";
++import { checkImageInput } from "@/lib/ai/input-limits";
++import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
++import { aiRateLimitExceeded } from "@/lib/rate-limit";
+ import { getCurrentUser } from "@/lib/session";
++import {
++  getActiveSubscriptionPlan,
++  tokenQuotaExceededResponse,
++} from "@/lib/subscription-user";
++import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
++
++/**
++ * สแกนสลิปแบบคืนผลอย่างเดียว (ไม่บันทึกรายการ)
++ * เดิมเรียก OpenAI โดยไม่หัก token และไม่มี rate limit (AI-4) — ตอนนี้ผ่านด่านเดียวกับ /api/chat/scan:
++ * auth → validate → ขนาดรูป → rate limit ต่อผู้ใช้ → token budget (scan_slip) → AI
++ */
+ 
+ type ScanSlipBody = {
+   imageBase64?: unknown;
+@@ -51,16 +65,30 @@ export async function POST(req: NextRequest) {
+     return NextResponse.json({ error: "invalid input" }, { status: 400 });
+   }
+ 
+-  try {
+-    const result = await scanSlip(
+-      imageBase64,
+-      isSupportedMediaType(mediaType) ? mediaType : "image/jpeg",
+-      kind,
+-      isSupportedSlipType(slipType) ? slipType : "transfer",
+-    );
+-    return NextResponse.json({ ok: true, result });
+-  } catch (err) {
+-    console.error("scan-slip error:", err);
+-    return NextResponse.json({ error: "scan failed" }, { status: 500 });
++  const inputViolation = checkImageInput({ imageBase64 });
++  if (inputViolation) return aiInputErrorResponse(inputViolation);
++
++  const retryAfter = aiRateLimitExceeded(user.id);
++  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
++
++  const activePlan = await getActiveSubscriptionPlan(user.id);
++  const scope = resolveTokenScope("regular", activePlan);
++  const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
++  if (!check.allowed) {
++    return tokenQuotaExceededResponse(check);
+   }
++
++  const result = await scanSlip(
++    imageBase64,
++    isSupportedMediaType(mediaType) ? mediaType : "image/jpeg",
++    kind,
++    isSupportedSlipType(slipType) ? slipType : "transfer",
++  );
++
++  if (result.unavailable) {
++    // ไม่ส่งรายละเอียด upstream ออกไป — log ฝั่ง server อยู่ใน lib/ai/openai-client
++    return NextResponse.json({ error: "scan unavailable" }, { status: 503 });
++  }
++
++  return NextResponse.json({ ok: true, result });
+ }
+diff --git a/app/api/booth/[boothId]/chat/route.ts b/app/api/booth/[boothId]/chat/route.ts
+index 2edf8c7..29e2ca0 100644
+--- a/app/api/booth/[boothId]/chat/route.ts
++++ b/app/api/booth/[boothId]/chat/route.ts
+@@ -1,4 +1,7 @@
+ import { NextRequest, NextResponse } from "next/server";
++import { checkChatText, checkImageInput } from "@/lib/ai/input-limits";
++import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
++import { aiRateLimitExceeded } from "@/lib/rate-limit";
+ import {
+   formatBoothSummaryAnswer,
+   parseBoothUserMessage,
+@@ -18,8 +21,11 @@ import type { ChatCardData } from "@/lib/chat-types";
+ import { BOOTH_ENTRY_REASON_MESSAGES } from "@/lib/booth-errors";
+ import type { Booth } from "@/types/booth";
+ import { today } from "@/lib/date";
+-import { consumeAiRequest, type NoAiResult } from "@/lib/consume-ai-request";
+-import { getRizqFollowUpPeriod, recentRizqQuestions } from "@/lib/rizq-context";
++import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
++import {
++  getActiveSubscriptionPlan,
++  tokenQuotaExceededResponse,
++} from "@/lib/subscription-user";
+ import { getCurrentUser } from "@/lib/session";
+ 
+ type RouteContext = { params: Promise<{ boothId: string }> };
+@@ -28,19 +34,19 @@ async function replyAssistant(
+   userId: string,
+   boothId: string,
+   content: string,
+-) {
+-  return insertBoothChatMessage(userId, boothId, {
++): Promise<NextResponse> {
++  const aiMsg = await insertBoothChatMessage(userId, boothId, {
+     role: "assistant",
+     content,
+   });
++  return NextResponse.json({ data: { messages: [aiMsg] } });
+ }
+ 
+ async function recordEntry(
+   userId: string,
+   booth: Booth,
+   parsed: ParsedBoothEntry,
+-  noResult: NoAiResult,
+-) {
++): Promise<NextResponse> {
+   const boothId = booth.id;
+   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
+     return replyAssistant(
+@@ -75,7 +81,7 @@ async function recordEntry(
+       const message =
+         BOOTH_ENTRY_REASON_MESSAGES[created.reason] ??
+         "บันทึกไม่ได้ — ลองใหม่อีกครั้ง";
+-      return replyAssistant(userId, boothId, noResult(message));
++      return replyAssistant(userId, boothId, message);
+     }
+ 
+     const cardData: ChatCardData = {
+@@ -89,12 +95,14 @@ async function recordEntry(
+       confidence: parsed.confidence,
+     };
+ 
+-    return insertBoothChatMessage(userId, boothId, {
++    const aiMsg = await insertBoothChatMessage(userId, boothId, {
+       role: "assistant",
+       entryId: created.entry.id,
+       entryKind: "income",
+       cardData,
+     });
++
++    return NextResponse.json({ data: { messages: [aiMsg] } });
+   }
+ 
+   const category = normalizeBoothExpenseCategory(parsed.category);
+@@ -109,7 +117,7 @@ async function recordEntry(
+     const message =
+       BOOTH_ENTRY_REASON_MESSAGES[created.reason] ??
+       "บันทึกไม่ได้ — ลองใหม่อีกครั้ง";
+-    return replyAssistant(userId, boothId, noResult(message));
++    return replyAssistant(userId, boothId, message);
+   }
+ 
+   const cardData: ChatCardData = {
+@@ -123,12 +131,14 @@ async function recordEntry(
+     confidence: parsed.confidence,
+   };
+ 
+-  return insertBoothChatMessage(userId, boothId, {
++  const aiMsg = await insertBoothChatMessage(userId, boothId, {
+     role: "assistant",
+     entryId: created.entry.id,
+     entryKind: "expense",
+     cardData,
+   });
++
++  return NextResponse.json({ data: { messages: [aiMsg] } });
+ }
+ 
+ export async function POST(req: NextRequest, context: RouteContext) {
+@@ -169,19 +179,27 @@ export async function POST(req: NextRequest, context: RouteContext) {
+   };
+ 
+   if (typeof imageBase64 === "string" && imageBase64.trim() !== "") {
+-    if (mediaType != null && mediaType !== "image/jpeg" && mediaType !== "image/png") {
+-      return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
++    const inputViolation = checkImageInput({ imageBase64, caption });
++    if (inputViolation) return aiInputErrorResponse(inputViolation);
++
++    const retryAfter = aiRateLimitExceeded(user.id);
++    if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
++
++    const activePlan = await getActiveSubscriptionPlan(user.id);
++    const scope = resolveTokenScope("booth", activePlan, boothId);
++    const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
++    if (!check.allowed) {
++      return tokenQuotaExceededResponse(check);
+     }
+-    return consumeAiRequest(req, user.id, "scan_slip", { mode: "booth", boothId, expenseReceipt: slipType !== "transfer" && kind !== "income" }, (noResult) =>
+-      handleBoothChatImage(user.id, boothId, {
+-        imageBase64,
+-        mediaType,
+-        kind,
+-        slipType,
+-        thumbnail,
+-        caption,
+-      }, noResult),
+-    );
++
++    return handleBoothChatImage(user.id, boothId, {
++      imageBase64,
++      mediaType,
++      kind,
++      slipType,
++      thumbnail,
++      caption,
++    });
+   }
+ 
+   if (typeof text !== "string" || text.trim() === "") {
+@@ -190,38 +208,43 @@ export async function POST(req: NextRequest, context: RouteContext) {
+ 
+   const trimmed = text.trim();
+ 
+-  return consumeAiRequest(req, user.id, "rizq_chat", { mode: "booth", boothId }, async (noResult) => {
+-    const history = getRizqFollowUpPeriod(trimmed)
+-      ? recentRizqQuestions(await getBoothChatMessages(user.id, boothId, 8))
+-      : [];
+-    const userMessage = await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
++  const tooLong = checkChatText(trimmed);
++  if (tooLong) return aiInputErrorResponse(tooLong);
++
++  const retryAfter = aiRateLimitExceeded(user.id);
++  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
++
++  await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
+ 
+-    const action = await parseBoothUserMessage(user.id, boothId, trimmed, today(), history);
++  const activePlan = await getActiveSubscriptionPlan(user.id);
++  const scope = resolveTokenScope("booth", activePlan, boothId);
++  const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
++  if (!check.allowed) {
++    return tokenQuotaExceededResponse(check);
++  }
+ 
+-    const respond = async (message: Promise<typeof userMessage>) =>
+-      NextResponse.json({ data: { userMessage, messages: [await message] } });
++  const action = await parseBoothUserMessage(user.id, boothId, trimmed, today());
+ 
+-    switch (action.type) {
+-      case "error":
+-        return respond(replyAssistant(user.id, boothId, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
++  switch (action.type) {
++    case "error":
++      return replyAssistant(user.id, boothId, "ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง");
+ 
+-      case "reply":
+-        return respond(replyAssistant(user.id, boothId, action.reply));
++    case "reply":
++      return replyAssistant(user.id, boothId, action.reply);
+ 
+-      case "record":
+-        return respond(recordEntry(user.id, booth, action.entry, noResult));
++    case "record":
++      return recordEntry(user.id, booth, action.entry);
+ 
+-      case "query": {
+-        const answer = await formatBoothSummaryAnswer(
+-          user.id,
+-          boothId,
+-          action.period,
+-          action.includeSplit,
+-        );
+-        return respond(replyAssistant(user.id, boothId, answer));
+-      }
++    case "query": {
++      const answer = await formatBoothSummaryAnswer(
++        user.id,
++        boothId,
++        action.period,
++        action.includeSplit,
++      );
++      return replyAssistant(user.id, boothId, answer);
+     }
+-  });
++  }
+ }
+ 
+ export async function GET(_req: NextRequest, context: RouteContext) {
+diff --git a/app/api/chat/route.ts b/app/api/chat/route.ts
+index dc2fd78..dac7fb9 100644
+--- a/app/api/chat/route.ts
++++ b/app/api/chat/route.ts
+@@ -1,9 +1,12 @@
+ import { NextRequest, NextResponse } from "next/server";
++import { checkChatText } from "@/lib/ai/input-limits";
++import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
++import { aiRateLimitExceeded } from "@/lib/rate-limit";
+ import { parseUserMessage, type ParsedEntry } from "@/lib/ai-chat";
+ import {
+   categoryLabelOf,
+   insertChatMessage,
+-  listChatMessages,
++  recentShopConversation,
+   type ChatCardData,
+ } from "@/lib/chat-queries";
+ import {
+@@ -16,25 +19,31 @@ import {
+   formatFinancialAnswer,
+   getFinancialContext,
+ } from "@/lib/rizq-summary";
+-import { consumeAiRequest } from "@/lib/consume-ai-request";
+-import { getRizqFollowUpPeriod, recentRizqQuestions } from "@/lib/rizq-context";
++import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
++import {
++  getActiveSubscriptionPlan,
++  tokenQuotaExceededResponse,
++} from "@/lib/subscription-user";
+ import { getCurrentUser } from "@/lib/session";
++import { callOpenAI } from "@/lib/ai/openai-client";
++import { freePreviewReply } from "@/lib/free-preview-reply";
+ import type { PaymentMethod } from "@/types";
+ 
+ async function replyAssistant(
+   userId: string,
+   content: string,
+-) {
+-  return insertChatMessage(userId, {
++): Promise<NextResponse> {
++  const aiMsg = await insertChatMessage(userId, {
+     role: "assistant",
+     content,
+   });
++  return NextResponse.json({ data: { messages: [aiMsg] } });
+ }
+ 
+ async function recordEntry(
+   userId: string,
+   parsed: ParsedEntry,
+-) {
++): Promise<NextResponse> {
+   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
+     return replyAssistant(
+       userId,
+@@ -73,12 +82,14 @@ async function recordEntry(
+       confidence: parsed.confidence,
+     };
+ 
+-    return insertChatMessage(userId, {
++    const aiMsg = await insertChatMessage(userId, {
+       role: "assistant",
+       entryId: entry.id,
+       entryKind: "income",
+       cardData,
+     });
++
++    return NextResponse.json({ data: { messages: [aiMsg] } });
+   }
+ 
+   const category = normalizeExpenseCategory(parsed.category, "expense_misc");
+@@ -101,12 +112,14 @@ async function recordEntry(
+     confidence: parsed.confidence,
+   };
+ 
+-  return insertChatMessage(userId, {
++  const aiMsg = await insertChatMessage(userId, {
+     role: "assistant",
+     entryId: entry.id,
+     entryKind: "expense",
+     cardData,
+   });
++
++  return NextResponse.json({ data: { messages: [aiMsg] } });
+ }
+ 
+ export async function POST(req: NextRequest) {
+@@ -129,36 +142,57 @@ export async function POST(req: NextRequest) {
+ 
+   const trimmed = text.trim();
+ 
+-  return consumeAiRequest(req, user.id, "rizq_chat", { mode: "regular" }, async (noResult) => {
+-    const history = getRizqFollowUpPeriod(trimmed)
+-      ? recentRizqQuestions(await listChatMessages(user.id, 8))
+-      : [];
+-    const userMessage = await insertChatMessage(user.id, { role: "user", content: trimmed });
+-
+-    const action = await parseUserMessage(trimmed, today(), history);
++  const tooLong = checkChatText(trimmed);
++  if (tooLong) return aiInputErrorResponse(tooLong);
+ 
+-    const respond = async (message: Promise<typeof userMessage>) =>
+-      NextResponse.json({ data: { userMessage, messages: [await message] } });
++  const retryAfter = aiRateLimitExceeded(user.id);
++  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
+ 
+-    switch (action.type) {
+-      case "error":
+-        return respond(replyAssistant(user.id, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
++  if (process.env.RIZQ_FREE_PREVIEW === "1") {
++    await insertChatMessage(user.id, { role: "user", content: trimmed });
++    return replyAssistant(user.id, await freePreviewReply(user.id, trimmed));
++  }
+ 
+-      case "reply":
+-        return respond(replyAssistant(user.id, action.reply));
++  const history = await recentShopConversation(user.id);
++  await insertChatMessage(user.id, { role: "user", content: trimmed });
+ 
+-      case "record":
+-        return respond(recordEntry(user.id, action.entry));
++  const activePlan = await getActiveSubscriptionPlan(user.id);
++  const scope = resolveTokenScope("regular", activePlan);
++  const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
++  if (!check.allowed) {
++    return tokenQuotaExceededResponse(check);
++  }
+ 
+-      case "query": {
+-        const context = await getFinancialContext(
+-          user.id,
+-          action.period,
+-          action.metric,
+-        );
+-        const answer = formatFinancialAnswer(context, action.period);
+-        return respond(replyAssistant(user.id, answer));
++  const action = await parseUserMessage(trimmed, today(), { name: user.shopName ?? "", history });
++
++  switch (action.type) {
++    case "error":
++      return replyAssistant(user.id, "ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง");
++
++    case "reply":
++      return replyAssistant(user.id, action.reply);
++
++    case "record":
++      return recordEntry(user.id, action.entry);
++
++    case "query": {
++      const context = await getFinancialContext(
++        user.id,
++        action.period,
++        action.metric,
++      );
++      const answer = formatFinancialAnswer(context, action.period);
++      if (action.metric === "business_advice") {
++        const advice = await callOpenAI("analysis", {
++          instructions: "คุณคือ Rizq ที่ปรึกษาร้าน ตอบภาษาไทยสั้นและเจาะจง ใช้ชื่อกิจการจากระบบและสนทนาต่อจากคำถามก่อนหน้า ยอดตามหมวดคือรายการบัญชี จำนวนรายการไม่ใช่จำนวนลูกค้าหรือออเดอร์ ใช้เฉพาะข้อมูลที่ให้ อ้างช่วงเวลาข้างยอดเงินจริง แยกสมมติฐานออกจากข้อเท็จจริง สำหรับโปรโมชัน ให้เสนอหนึ่งแนวทางที่สัมพันธ์กับช่องทางขาย ระบุข้อมูลที่ต้องรู้เพื่อตั้งส่วนลด เช่น ราคาขายและต้นทุนต่อชุด ห้ามแต่งต้นทุนหรือรับรองกำไร ถามต่อเฉพาะสิ่งที่ยังขาดหนึ่งคำถาม",
++          input: [
++            ...history,
++            { role: "user", content: JSON.stringify({ shop: user.shopName, ledger: answer, question: trimmed }) },
++          ],
++        });
++        return replyAssistant(user.id, advice.ok && advice.text ? advice.text : "ยังสร้างคำแนะนำเฉพาะร้านไม่ได้ในขณะนี้ครับ ลองส่งคำถามอีกครั้ง");
+       }
++      return replyAssistant(user.id, answer);
+     }
+-  });
++  }
+ }
+diff --git a/app/api/chat/scan/route.ts b/app/api/chat/scan/route.ts
+index f929e8a..e95cf55 100644
+--- a/app/api/chat/scan/route.ts
++++ b/app/api/chat/scan/route.ts
+@@ -12,8 +12,15 @@ import {
+ } from "@/lib/expense-categories";
+ import { today } from "@/lib/date";
+ import { createExpense, createIncome } from "@/lib/queries";
+-import { consumeAiRequest } from "@/lib/consume-ai-request";
++import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
++import {
++  getActiveSubscriptionPlan,
++  tokenQuotaExceededResponse,
++} from "@/lib/subscription-user";
+ import { getCurrentUser } from "@/lib/session";
++import { AI_SCAN_UNAVAILABLE_MESSAGE, checkImageInput } from "@/lib/ai/input-limits";
++import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
++import { aiRateLimitExceeded } from "@/lib/rate-limit";
+ import type { PaymentMethod } from "@/types";
+ 
+ const UNCLEAR_SLIP_MESSAGE =
+@@ -53,96 +60,86 @@ export async function POST(req: NextRequest) {
+     return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
+   }
+ 
++  const inputViolation = checkImageInput({ imageBase64, caption });
++  if (inputViolation) return aiInputErrorResponse(inputViolation);
++
++  const retryAfter = aiRateLimitExceeded(user.id);
++  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
++
++  const activePlan = await getActiveSubscriptionPlan(user.id);
++  const scope = resolveTokenScope("regular", activePlan);
++  const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
++  if (!check.allowed) {
++    return tokenQuotaExceededResponse(check);
++  }
++
+   const scanKind = kind === "income" ? "income" : "expense";
+   const scanSlipType = slipType === "transfer" ? "transfer" : "receipt";
+-  return consumeAiRequest(req, user.id, "scan_slip", { mode: "regular", expenseReceipt: scanSlipType === "receipt" && scanKind === "expense" }, async (noResult) => {
+-    const resolvedMediaType = isSupportedMediaType(mediaType) ? mediaType : "image/jpeg";
+-
+-    const userContent =
+-      typeof caption === "string" && caption.trim() !== "" ? caption.trim() : "📷 สลิป";
+-    const scanCaption =
+-      typeof caption === "string" && caption.trim() !== "" ? caption.trim() : undefined;
+-    const imageThumb =
+-      typeof thumbnail === "string" && thumbnail.trim() !== "" ? thumbnail.trim() : null;
+-
+-    const userMsg = await insertChatMessage(user.id, {
+-      role: "user",
+-      content: userContent,
+-      imageThumb,
+-    });
+-
+-    if (scanSlipType === "receipt" && scanKind === "expense") {
+-      const receiptResult = await scanReceipt(
+-        imageBase64,
+-        resolvedMediaType,
+-        scanKind,
+-        scanCaption,
+-      );
+-
+-      if (receiptResult.items.length >= 2) {
+-        const cardData = buildReceiptCardData(receiptResult, today());
+-        const aiMsg = await insertChatMessage(user.id, {
+-          role: "assistant",
+-          entryId: null,
+-          entryKind: "expense",
+-          cardData,
+-        });
+-        return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+-      }
+-    }
++  const resolvedMediaType = isSupportedMediaType(mediaType) ? mediaType : "image/jpeg";
++
++  const userContent =
++    typeof caption === "string" && caption.trim() !== "" ? caption.trim() : "📷 สลิป";
++  const scanCaption =
++    typeof caption === "string" && caption.trim() !== "" ? caption.trim() : undefined;
++  const imageThumb =
++    typeof thumbnail === "string" && thumbnail.trim() !== "" ? thumbnail.trim() : null;
++
++  const userMsg = await insertChatMessage(user.id, {
++    role: "user",
++    content: userContent,
++    imageThumb,
++  });
+ 
+-    const result = await scanSlip(
++  if (scanSlipType === "receipt" && scanKind === "expense") {
++    const receiptResult = await scanReceipt(
+       imageBase64,
+       resolvedMediaType,
+       scanKind,
+-      "transfer",
+       scanCaption,
+     );
+ 
+-    if (result.amount == null || result.amount <= 0 || result.confidence === "low") {
++    if (receiptResult.unavailable) {
+       const aiMsg = await insertChatMessage(user.id, {
+         role: "assistant",
+-        content: noResult(UNCLEAR_SLIP_MESSAGE),
++        content: AI_SCAN_UNAVAILABLE_MESSAGE,
+       });
+       return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+     }
+ 
+-    const paymentMethod: PaymentMethod = result.paymentMethod ?? "transfer";
+-    const entryDate = result.entryDate ?? today();
+-
+-    if (scanKind === "income") {
+-      const category = normalizeIncomeCategory(result.category, "other_income");
+-      const entry = await createIncome(user.id, {
+-        amount: result.amount,
+-        category,
+-        paymentMethod,
+-        note: result.merchantName ?? undefined,
+-        entryDate,
+-      });
+-
+-      const cardData: ChatCardData = {
+-        kind: "income",
+-        amount: result.amount.toFixed(2),
+-        category,
+-        categoryLabel: categoryLabelOf("income", category),
+-        paymentMethod,
+-        note: result.merchantName,
+-        entryDate,
+-        confidence: result.confidence,
+-      };
+-
++    if (receiptResult.items.length >= 2) {
++      const cardData = buildReceiptCardData(receiptResult, today());
+       const aiMsg = await insertChatMessage(user.id, {
+         role: "assistant",
+-        entryId: entry.id,
+-        entryKind: "income",
++        entryId: null,
++        entryKind: "expense",
+         cardData,
+       });
+-
+       return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+     }
++  }
++
++  const result = await scanSlip(
++    imageBase64,
++    resolvedMediaType,
++    scanKind,
++    "transfer",
++    scanCaption,
++  );
+ 
+-    const category = normalizeExpenseCategory(result.category, "expense_misc");
+-    const entry = await createExpense(user.id, {
++  if (result.unavailable || result.amount == null || result.confidence === "low") {
++    const aiMsg = await insertChatMessage(user.id, {
++      role: "assistant",
++      content: result.unavailable ? AI_SCAN_UNAVAILABLE_MESSAGE : UNCLEAR_SLIP_MESSAGE,
++    });
++    return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
++  }
++
++  const paymentMethod: PaymentMethod = result.paymentMethod ?? "transfer";
++  const entryDate = result.entryDate ?? today();
++
++  if (scanKind === "income") {
++    const category = normalizeIncomeCategory(result.category, "other_income");
++    const entry = await createIncome(user.id, {
+       amount: result.amount,
+       category,
+       paymentMethod,
+@@ -151,10 +148,10 @@ export async function POST(req: NextRequest) {
+     });
+ 
+     const cardData: ChatCardData = {
+-      kind: "expense",
++      kind: "income",
+       amount: result.amount.toFixed(2),
+       category,
+-      categoryLabel: categoryLabelOf("expense", category),
++      categoryLabel: categoryLabelOf("income", category),
+       paymentMethod,
+       note: result.merchantName,
+       entryDate,
+@@ -164,10 +161,39 @@ export async function POST(req: NextRequest) {
+     const aiMsg = await insertChatMessage(user.id, {
+       role: "assistant",
+       entryId: entry.id,
+-      entryKind: "expense",
++      entryKind: "income",
+       cardData,
+     });
+ 
+     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
++  }
++
++  const category = normalizeExpenseCategory(result.category, "expense_misc");
++  const entry = await createExpense(user.id, {
++    amount: result.amount,
++    category,
++    paymentMethod,
++    note: result.merchantName ?? undefined,
++    entryDate,
+   });
++
++  const cardData: ChatCardData = {
++    kind: "expense",
++    amount: result.amount.toFixed(2),
++    category,
++    categoryLabel: categoryLabelOf("expense", category),
++    paymentMethod,
++    note: result.merchantName,
++    entryDate,
++    confidence: result.confidence,
++  };
++
++  const aiMsg = await insertChatMessage(user.id, {
++    role: "assistant",
++    entryId: entry.id,
++    entryKind: "expense",
++    cardData,
++  });
++
++  return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+ }
+diff --git a/app/api/personal/chat/route.ts b/app/api/personal/chat/route.ts
+index dad8de3..1c4b050 100644
+--- a/app/api/personal/chat/route.ts
++++ b/app/api/personal/chat/route.ts
+@@ -1,4 +1,7 @@
+ import { NextRequest, NextResponse } from "next/server";
++import { checkChatText, checkImageInput } from "@/lib/ai/input-limits";
++import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
++import { aiRateLimitExceeded } from "@/lib/rate-limit";
+ import {
+   parsePersonalUserMessage,
+   formatPersonalSummaryAnswer,
+@@ -17,24 +20,29 @@ import {
+   type PersonalChatMessageRow,
+ } from "@/lib/personal-chat-queries";
+ import type { ChatCardData } from "@/lib/chat-types";
+-import { consumeAiRequest } from "@/lib/consume-ai-request";
++import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
++import {
++  getActiveSubscriptionPlan,
++  tokenQuotaExceededResponse,
++} from "@/lib/subscription-user";
+ import { getCurrentUser } from "@/lib/session";
+ import { personalApiGuard } from "@/lib/mode-access";
+ 
+ async function replyAssistant(
+   userId: string,
+   content: string,
+-) {
+-  return insertPersonalChatMessage(userId, {
++): Promise<NextResponse> {
++  const aiMsg = await insertPersonalChatMessage(userId, {
+     role: "assistant",
+     content,
+   });
++  return NextResponse.json({ data: { messages: [aiMsg] } });
+ }
+ 
+ async function recordEntry(
+   userId: string,
+   parsed: ParsedPersonalEntry,
+-) {
++): Promise<NextResponse> {
+   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
+     return replyAssistant(
+       userId,
+@@ -71,12 +79,14 @@ async function recordEntry(
+       confidence: parsed.confidence,
+     };
+ 
+-    return insertPersonalChatMessage(userId, {
++    const aiMsg = await insertPersonalChatMessage(userId, {
+       role: "assistant",
+       entryId: entry.id,
+       entryKind: "income",
+       cardData,
+     });
++
++    return NextResponse.json({ data: { messages: [aiMsg] } });
+   }
+ 
+   const category = normalizePersonalExpenseCategory(parsed.category);
+@@ -98,12 +108,14 @@ async function recordEntry(
+     confidence: parsed.confidence,
+   };
+ 
+-  return insertPersonalChatMessage(userId, {
++  const aiMsg = await insertPersonalChatMessage(userId, {
+     role: "assistant",
+     entryId: entry.id,
+     entryKind: "expense",
+     cardData,
+   });
++
++  return NextResponse.json({ data: { messages: [aiMsg] } });
+ }
+ 
+ export async function POST(req: NextRequest) {
+@@ -140,16 +152,27 @@ export async function POST(req: NextRequest) {
+   };
+ 
+   if (typeof imageBase64 === "string" && imageBase64.trim() !== "") {
+-    return consumeAiRequest(req, user.id, "scan_slip", { mode: "personal" }, (noResult) =>
+-      handlePersonalChatImage(user.id, {
+-        imageBase64,
+-        mediaType,
+-        kind,
+-        slipType,
+-        thumbnail,
+-        caption,
+-      }, noResult),
+-    );
++    const inputViolation = checkImageInput({ imageBase64, caption });
++    if (inputViolation) return aiInputErrorResponse(inputViolation);
++
++    const retryAfter = aiRateLimitExceeded(user.id);
++    if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
++
++    const activePlan = await getActiveSubscriptionPlan(user.id);
++    const scope = resolveTokenScope("personal", activePlan);
++    const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
++    if (!check.allowed) {
++      return tokenQuotaExceededResponse(check);
++    }
++
++    return handlePersonalChatImage(user.id, {
++      imageBase64,
++      mediaType,
++      kind,
++      slipType,
++      thumbnail,
++      caption,
++    });
+   }
+ 
+   if (typeof text !== "string" || text.trim() === "") {
+@@ -158,30 +181,38 @@ export async function POST(req: NextRequest) {
+ 
+   const trimmed = text.trim();
+ 
+-  return consumeAiRequest(req, user.id, "rizq_chat", { mode: "personal" }, async (noResult) => {
+-    const userMessage = await insertPersonalChatMessage(user.id, { role: "user", content: trimmed });
++  const tooLong = checkChatText(trimmed);
++  if (tooLong) return aiInputErrorResponse(tooLong);
+ 
+-    const action = await parsePersonalUserMessage(trimmed, today());
++  const retryAfter = aiRateLimitExceeded(user.id);
++  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
+ 
+-    const respond = async (message: Promise<typeof userMessage>) =>
+-      NextResponse.json({ data: { userMessage, messages: [await message] } });
++  await insertPersonalChatMessage(user.id, { role: "user", content: trimmed });
++
++  const activePlan = await getActiveSubscriptionPlan(user.id);
++  const scope = resolveTokenScope("personal", activePlan);
++  const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
++  if (!check.allowed) {
++    return tokenQuotaExceededResponse(check);
++  }
+ 
+-    switch (action.type) {
+-      case "error":
+-        return respond(replyAssistant(user.id, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
++  const action = await parsePersonalUserMessage(trimmed, today());
+ 
+-      case "reply":
+-        return respond(replyAssistant(user.id, action.reply));
++  switch (action.type) {
++    case "error":
++      return replyAssistant(user.id, "ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง");
+ 
+-      case "record":
+-        return respond(recordEntry(user.id, action.entry));
++    case "reply":
++      return replyAssistant(user.id, action.reply);
+ 
+-      case "query": {
+-        const answer = await formatPersonalSummaryAnswer(user.id, action.period);
+-        return respond(replyAssistant(user.id, answer));
+-      }
++    case "record":
++      return recordEntry(user.id, action.entry);
++
++    case "query": {
++      const answer = await formatPersonalSummaryAnswer(user.id, action.period);
++      return replyAssistant(user.id, answer);
+     }
+-  });
++  }
+ }
+ 
+ export async function GET() {
+diff --git a/app/api/personal/chat/scan/route.ts b/app/api/personal/chat/scan/route.ts
+index 593b1e6..03126a6 100644
+--- a/app/api/personal/chat/scan/route.ts
++++ b/app/api/personal/chat/scan/route.ts
+@@ -1,6 +1,13 @@
+ import { NextRequest, NextResponse } from "next/server";
++import { checkImageInput } from "@/lib/ai/input-limits";
++import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
++import { aiRateLimitExceeded } from "@/lib/rate-limit";
+ import { handlePersonalChatImage } from "@/lib/personal-chat-scan";
+-import { consumeAiRequest } from "@/lib/consume-ai-request";
++import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
++import {
++  getActiveSubscriptionPlan,
++  tokenQuotaExceededResponse,
++} from "@/lib/subscription-user";
+ import { getCurrentUser } from "@/lib/session";
+ import { personalApiGuard } from "@/lib/mode-access";
+ 
+@@ -32,14 +39,25 @@ export async function POST(req: NextRequest) {
+     return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
+   }
+ 
+-  return consumeAiRequest(req, user.id, "scan_slip", { mode: "personal" }, (noResult) =>
+-    handlePersonalChatImage(user.id, {
+-      imageBase64,
+-      mediaType,
+-      kind,
+-      slipType,
+-      thumbnail,
+-      caption,
+-    }, noResult),
+-  );
++  const inputViolation = checkImageInput({ imageBase64, caption });
++  if (inputViolation) return aiInputErrorResponse(inputViolation);
++
++  const retryAfter = aiRateLimitExceeded(user.id);
++  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
++
++  const activePlan = await getActiveSubscriptionPlan(user.id);
++  const scope = resolveTokenScope("personal", activePlan);
++  const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
++  if (!check.allowed) {
++    return tokenQuotaExceededResponse(check);
++  }
++
++  return handlePersonalChatImage(user.id, {
++    imageBase64,
++    mediaType,
++    kind,
++    slipType,
++    thumbnail,
++    caption,
++  });
+ }
+diff --git a/components/entry/AmountPadSection.tsx b/components/entry/AmountPadSection.tsx
+index 08adaa3..5369953 100644
+--- a/components/entry/AmountPadSection.tsx
++++ b/components/entry/AmountPadSection.tsx
+@@ -16,7 +16,6 @@ export function AmountPadSection({
+   currency = "THB",
+   tone = "income",
+   expanded,
+-  amountInForm = false,
+   onToggle,
+   closedMessage = "ฟอร์มถูกปิดใช้งาน",
+ }: {
+@@ -32,21 +31,20 @@ export function AmountPadSection({
+   tone?: "income" | "expense" | "neutral";
+   closedMessage?: string;
+   expanded?: boolean;
+-  amountInForm?: boolean;
+   onToggle?: (open: boolean) => void;
+ }) {
+   if (expanded === false && onToggle && !closed) {
+     const saveColor = saveTone === "red" ? "bg-rz-red" : saveTone === "blue" ? "bg-rz-blue" : "bg-rz-green";
+     return (
+       <div className="flex shrink-0 gap-2 border-t border-rz-border bg-rz-bg p-3">
+-        {!amountInForm && <button type="button" aria-expanded={false} disabled={saving}
++        <button type="button" aria-expanded={false} disabled={saving}
+           className="tap-target flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 rounded-xl border border-rz-border bg-rz-card px-3 py-2 text-rz-text"
+           onClick={() => onToggle(true)}>
+           <span className="text-sm text-rz-muted">จำนวนเงิน</span>
+           <span className="rz-tabular break-all text-lg font-medium">{currencySymbol(currency)}{formatTyped(raw) || "0"}</span>
+-        </button>}
++        </button>
+         <button type="button" disabled={saving || !(Number(raw) > 0)}
+-          className={`tap-target flex-1 rounded-xl px-3 py-2 text-sm font-medium text-rz-bg disabled:opacity-40 ${saveColor}`}
++          className={`tap-target rounded-xl px-3 py-2 text-sm font-medium text-rz-bg disabled:opacity-40 ${saveColor}`}
+           onClick={onSave}>
+           {saving ? "กำลังบันทึก…" : saveLabel}
+         </button>
+diff --git a/components/entry/ShopCategoryPicker.tsx b/components/entry/ShopCategoryPicker.tsx
+index c2fee84..330ea12 100644
+--- a/components/entry/ShopCategoryPicker.tsx
++++ b/components/entry/ShopCategoryPicker.tsx
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { useRef, useState, type ReactNode } from "react";
+-import { Plus, Bike, Briefcase, Megaphone, Package, Settings, ShoppingBag, Store, Tag, Truck, Utensils, Wallet, Wrench } from "lucide-react";
++import { Bike, Briefcase, Megaphone, Package, Settings, ShoppingBag, Store, Tag, Truck, Utensils, Wallet, Wrench } from "lucide-react";
+ import { CategoryGrid } from "@/components/CategoryGrid";
+ import { apiFetch } from "@/lib/api-client";
+ import { suggestedShopIcons, type ShopCategory } from "@/lib/shop-categories";
+@@ -53,7 +53,8 @@ export function ShopCategoryPicker({
+   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.uses - a.uses)
+     .slice(0, 5).map(({ option }) => option);
+   const selected = [...active.map(toOption), ...defaults].find(o => o.value === value);
+-  if (selected && !quick.some(o => o.value === value)) {
++  const selectedOther = value === "expense_misc" || value === "other_income";
++  if (selected && !selectedOther && !quick.some(o => o.value === value)) {
+     quick.splice(4, 1, selected);
+   }
+   const suggested = suggestedShopIcons(name);
+@@ -61,9 +62,9 @@ export function ShopCategoryPicker({
+   const matches = (label: string) => label.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
+   const control = "tap-target rounded-lg border border-rz-border px-3 py-2 text-sm";
+ 
+-  function openEditor(category?: ShopCategory, initialName = search.trim()) {
++  function openEditor(category?: ShopCategory) {
+     setEditing(category);
+-    setName(category?.name ?? initialName);
++    setName(category?.name ?? search.trim());
+     setIcon(category?.icon);
+     setPinned(category?.pinned ?? false);
+     setError("");
+@@ -95,25 +96,17 @@ export function ShopCategoryPicker({
+ 
+   return (
+     <div>
+-      <div className="mb-1.5 flex items-center justify-between gap-2">
+-        <p className="text-xs text-rz-muted">{kind === "income" ? "หมวดรายรับ" : "หมวดรายจ่าย"}</p>
+-        <button type="button" aria-haspopup="dialog" disabled={disabled}
+-          className="tap-target flex items-center gap-1 rounded-lg border border-rz-green/40 bg-rz-green/10 px-3 text-xs font-medium text-rz-green"
+-          onClick={() => { onOpen(); openEditor(undefined, ""); }}>
+-          <Plus size={14} aria-hidden /> เพิ่มหมวด
+-        </button>
+-      </div>
++      <p className="mb-1.5 text-xs text-rz-muted">{kind === "income" ? "หมวดรายรับ" : "หมวดรายจ่าย"}</p>
+       <fieldset disabled={disabled}>
+         <CategoryGrid options={quick} value={value} onChange={onSelect} columns={kind === "income" ? 3 : 2}
+           trailing={
+-            <button type="button" aria-haspopup="dialog"
+-              className="tap-target flex min-h-12 flex-col items-center justify-center gap-1 rounded-[11px] border border-dashed border-rz-border bg-rz-card text-xs text-rz-green"
++            <button type="button" aria-haspopup="dialog" className={`tap-target flex min-h-12 flex-col items-center justify-center rounded-[11px] border text-xs ${selectedOther ? "border-rz-green bg-rz-green text-rz-bg" : "border-rz-border bg-rz-card text-rz-text"}`}
+               onClick={() => {
+                 onOpen();
+                 setSearch(""); setShowArchive(false); setView("list"); setError("");
+-                if (!dialog.current?.open) dialog.current?.showModal();
++                dialog.current?.showModal();
+               }}>
+-              <span aria-hidden className="text-lg leading-none">•••</span>ดูหมวดทั้งหมด
++              <span aria-hidden className="text-xl leading-none">⋯</span>อื่น ๆ
+             </button>
+           } />
+       </fieldset>
+@@ -135,21 +128,15 @@ export function ShopCategoryPicker({
+                 <button type="button" className={control} onClick={() => setShowArchive(!showArchive)}>{showArchive ? "ดูหมวดที่ใช้งาน" : "ดูหมวดในคลัง"}</button>
+               </>}
+             </div>
+-            {view === "list" ? (
+-              <CategoryGrid
+-                options={[
+-                  ...active.filter(c => matches(c.name)).map(c => ({ ...toOption(c), badge: c.pinned ? "ปักหมุด" : undefined })),
+-                  ...defaults.filter(o => matches(o.label)),
+-                ]}
+-                value={value}
+-                onChange={v => { onSelect(v); dialog.current?.close(); }}
+-              />
+-            ) : (showArchive ? relevant.filter(c => c.archived) : active).filter(c => matches(c.name)).map(c => (
+-              <div key={c.id} className="flex items-center gap-2 border-b border-rz-border py-2">
+-                <span className="flex flex-1 items-center gap-2">{shopCategoryIcon(c.icon)} {c.name}{c.pinned && <small> · ปักหมุด</small>}</span>
+-                <button type="button" className={control} onClick={() => openEditor(c)}>แก้ไข</button>
++            {(showArchive ? relevant.filter(c => c.archived) : active).filter(c => matches(c.name)).map(c => (
++              <div key={c.id} className="flex gap-2 border-b border-rz-border py-2">
++                <button type="button" className="tap-target flex flex-1 items-center gap-2 text-left" onClick={() => { if (view === "manage") openEditor(c); else { onSelect(c.id); dialog.current?.close(); } }}>
++                  {shopCategoryIcon(c.icon)} {c.name}{c.pinned && <small> · ปักหมุด</small>}
++                </button>
++                {view === "manage" && <button type="button" className={control} onClick={() => openEditor(c)}>แก้ไข</button>}
+               </div>
+             ))}
++            {view === "list" && <CategoryGrid options={defaults.filter(o => matches(o.label))} value={value} onChange={v => { onSelect(v); dialog.current?.close(); }} />}
+           </>
+         ) : (
+           <form onSubmit={e => { e.preventDefault(); void save(); }} className="space-y-3">
+diff --git a/components/entry/ShopEntryForm.tsx b/components/entry/ShopEntryForm.tsx
+index 4abae68..bada3e1 100644
+--- a/components/entry/ShopEntryForm.tsx
++++ b/components/entry/ShopEntryForm.tsx
+@@ -5,8 +5,6 @@ import type { ShopCategory } from "@/lib/shop-categories";
+ import { INCOME_CATEGORY_GRID_OPTIONS, EXPENSE_CATEGORY_GRID_OPTIONS } from "@/types";
+ import { useState } from "react";
+ import { useRouter } from "next/navigation";
+-import { formatTyped } from "@/components/QuickAmountPad";
+-import { currencySymbol } from "@/lib/money";
+ import { AmountPadSection } from "@/components/entry/AmountPadSection";
+ import { EntryFormLayout } from "@/components/entry/EntryFormLayout";
+ import { EntryPageHeader } from "@/components/entry/EntryPageHeader";
+@@ -210,11 +208,9 @@ export function ShopEntryForm({
+ 
+   return (
+     <EntryFormLayout
+-      haptics
+       pad={
+         <AmountPadSection
+           expanded={padOpen}
+-          amountInForm={!isTransfer}
+           onToggle={setPadOpen}
+           raw={raw}
+           onChange={setRaw}
+@@ -240,18 +236,6 @@ export function ShopEntryForm({
+       />
+ 
+       <div className="flex flex-col gap-3 px-4 pb-4">
+-        {!isTransfer && (
+-          <button
+-            type="button"
+-            aria-expanded={padOpen}
+-            disabled={saving}
+-            onClick={() => setPadOpen(open => !open)}
+-            className="tap-target flex min-h-12 items-center justify-between gap-2 rounded-xl border border-rz-border bg-rz-card px-3 py-2 text-rz-text"
+-          >
+-            <span className="text-sm text-rz-muted">จำนวนเงิน</span>
+-            <span className="rz-tabular break-all text-xl font-medium">{currencySymbol(currency)}{formatTyped(raw) || "0"}</span>
+-          </button>
+-        )}
+         {isIncome ? (
+           <RegularIncomeFields
+             categoryPicker={
+diff --git a/components/landing/HeroSection.tsx b/components/landing/HeroSection.tsx
+index 2742166..71b8b88 100644
+--- a/components/landing/HeroSection.tsx
++++ b/components/landing/HeroSection.tsx
+@@ -1,37 +1,47 @@
++"use client";
++
+ import Link from "next/link";
+-import { btnGhost, btnPrimary, focusRing, wrap } from "./shared/ui";
+-import { InstallAppButton } from "./InstallAppButton";
++import { useState } from "react";
++import { ReceiptText } from "lucide-react";
++import { btnPrimary } from "./shared/ui";
++
++const baht = new Intl.NumberFormat("th-TH");
++const sales = 8500;
++const openingExpenses = 5250;
++const ice = 85;
+ 
+ export function HeroSection() {
++  const [recorded, setRecorded] = useState(false);
++  const expenses = openingExpenses + (recorded ? ice : 0);
+   return (
+-    <section className={wrap}>
+-      <div className="grid items-center gap-8 py-10 lg:grid-cols-2 lg:gap-16 lg:py-20">
+-        <div>
+-          <h1 className="mb-5 font-serif text-[clamp(34px,4.6vw,56px)] font-bold leading-tight">
+-            วันนี้ร้านเหลือ<span className="text-rz-green">กำไรเท่าไร?</span>
+-          </h1>
+-          <p className="mb-7 max-w-md text-base leading-relaxed text-rz-muted">
+-            พิมพ์รายรับรายจ่ายเหมือนคุยกับคนในร้าน แล้วให้ Rizq ช่วยจดและสรุปยอดของวันนี้
+-          </p>
+-          <div className="flex flex-wrap gap-3">
+-            <Link href="/register" className={btnPrimary}>เริ่มใช้ฟรี</Link>
+-            <a href="#example" className={btnGhost}>ดูตัวอย่างการจด</a>
+-          </div>
+-          <div className="mt-4 flex flex-wrap items-center gap-x-4 text-sm text-rz-muted">
+-            <span>สมัครบนเว็บได้เลย ไม่ต้องผูกบัตร</span>
+-            <InstallAppButton label="ติดตั้งแอป" className={`inline-flex min-h-11 items-center rounded-md text-rz-green ${focusRing}`} />
+-          </div>
+-        </div>
+-        <div className="rounded-2xl border border-rz-border bg-rz-card p-5 sm:p-7">
+-          <p className="mb-4 text-sm text-rz-muted">ร้านตัวอย่าง · ข้อมูลจำลอง</p>
+-          <p className="mb-3 ml-auto w-fit rounded-xl bg-rz-green px-4 py-3 text-sm text-rz-bg">
+-            ซื้อวัตถุดิบ 480 บาท จ่ายเงินโอน
+-          </p>
+-          <div className="rounded-xl border border-rz-border bg-rz-elevated p-4">
+-            <p className="mb-1 text-sm font-semibold text-rz-green">Rizq · บันทึกแล้ว</p>
+-            <p className="text-sm">รายจ่าย ฿480 · วัตถุดิบ · เงินโอน</p>
+-          </div>
++    <section id="demo" className="relative mx-auto grid max-w-[1120px] scroll-mt-20 gap-8 px-6 py-10 lg:grid-cols-2 lg:items-center lg:gap-20 lg:py-24">
++      <div>
++        <h1 className="text-[clamp(38px,5vw,72px)] font-bold leading-tight">
++          วันนี้ร้านเหลือ<br /><span className="text-[var(--rz-green)]">กำไรเท่าไร?</span>
++        </h1>
++        <p className="mt-5 max-w-md text-lg leading-relaxed text-[var(--rz-muted)]">
++          ขายของทั้งวัน บิลเล็ก ๆ ก็ลืมจดได้ ลองบันทึกค่าน้ำแข็งหนึ่งบิล แล้วดูว่ากำไรวันนี้เปลี่ยนไปเท่าไร
++        </p>
++      </div>
++      <div className="rounded-3xl border border-[var(--rz-border)] bg-[#0d192d] p-6 text-white shadow-xl sm:p-9">
++        <p className="flex items-center gap-2 text-sm text-slate-300"><ReceiptText size={17} /> บัญชีวันนี้ · ข้อมูลร้านตัวอย่าง</p>
++        <div aria-live="polite" aria-atomic="true">
++          <p className="mt-7 text-sm">กำไรคงเหลือ</p>
++          <strong className="block text-5xl leading-tight tabular-nums text-[var(--rz-green)]">฿{baht.format(sales - expenses)}</strong>
++          <dl className="my-5 grid grid-cols-2 gap-3 border-y border-white/15 py-4">
++            <div><dt className="text-sm text-slate-300">ยอดขาย</dt><dd>฿{baht.format(sales)}</dd></div>
++            <div><dt className="text-sm text-slate-300">รายจ่าย</dt><dd>฿{baht.format(expenses)}</dd></div>
++          </dl>
++          {recorded && <p className="mb-4 text-sm">✓ บันทึกค่าน้ำแข็ง 85 บาทแล้ว</p>}
+         </div>
++        {recorded ? (
++          <>
++            <Link className={btnPrimary} href="/register">เริ่มจดบัญชีร้านของฉันฟรี</Link>
++            <button type="button" className="ml-3 p-2 text-sm underline" onClick={() => setRecorded(false)}>ลองอีกครั้ง</button>
++          </>
++        ) : (
++          <button type="button" className={btnPrimary} onClick={() => setRecorded(true)}>ลองจดค่าน้ำแข็ง 85 บาท</button>
++        )}
+       </div>
+     </section>
+   );
+diff --git a/components/stats/RegularStatsSummary.tsx b/components/stats/RegularStatsSummary.tsx
+index a2f2f5f..4060c55 100644
+--- a/components/stats/RegularStatsSummary.tsx
++++ b/components/stats/RegularStatsSummary.tsx
+@@ -96,11 +96,17 @@ export async function RegularStatsSummary({
+     periodData,
+     cashTransfer,
+     fixedVariable,
++    breakdown,
++    periodIncomes,
++    periodExpenses,
+     dailySeries,
+   ] = await Promise.all([
+     periodSummary(user.id, period),
+     periodIncomeByCashTransfer(user.id, start, end),
+     periodExpenseByFixedVariable(user.id, start, end),
++    categoryBreakdown(user.id, start, end),
++    listIncomeInPeriod(user.id, start, end),
++    listExpenseInPeriod(user.id, start, end),
+     dailyProfitSeries(user.id, start, end),
+   ]);
+ 
+@@ -108,6 +114,15 @@ export async function RegularStatsSummary({
+   const totalExpense = periodData.expense;
+   const entryTotal = periodData.incomeCount + periodData.expenseCount;
+ 
++  const incomeRows = toCategoryProgressRows(breakdown.income, "income", totalIncome);
++  const expenseRows = toCategoryProgressRows(breakdown.expense, "expense", totalExpense);
++  // บิล POS ที่ยกเลิกไม่เข้าหน้าสถิติเลย (ยอดรวมจาก server กรองแล้ว —
++  // ถ้าปล่อยเข้ากลุ่มรายการ ตัวเลขสองที่จะไม่ตรงกัน)
++  const incomeEntries = groupEntriesByCategory(
++    periodIncomes.filter((i) => i.voidedAt == null),
++  );
++  const expenseEntries = groupEntriesByCategory(periodExpenses);
++
+   const useWeekdayLabels = period === "last_7";
+   const chartData = dailySeries.map((p) => ({
+     date: p.date,
+@@ -183,13 +198,27 @@ export async function RegularStatsSummary({
+           </div>
+         </BreakdownSection>
+ 
+-        <Suspense fallback={
+-          <div role="status" className="motion-safe:animate-pulse h-24 rounded-xl border border-rz-border bg-rz-card">
+-            <span className="sr-only">กำลังโหลดรายการแยกตามหมวด</span>
+-          </div>
+-        }>
+-          <ShopCategoryStats user={user} start={start} end={end} totalIncome={totalIncome} totalExpense={totalExpense} />
+-        </Suspense>
++        {incomeRows.length > 0 && (
++          <BreakdownSection title="รายรับตามหมวด">
++            <CategoryProgressList
++              rows={incomeRows}
++              entriesByCategory={incomeEntries}
++              currency={user.currency}
++              tone="income"
++            />
++          </BreakdownSection>
++        )}
++
++        {expenseRows.length > 0 && (
++          <BreakdownSection title="รายจ่ายตามหมวด">
++            <CategoryProgressList
++              rows={expenseRows}
++              entriesByCategory={expenseEntries}
++              currency={user.currency}
++              tone="expense"
++            />
++          </BreakdownSection>
++        )}
+       </div>
+ 
+       <Suspense fallback={null}>
+@@ -199,61 +228,6 @@ export async function RegularStatsSummary({
+   );
+ }
+ 
+-async function ShopCategoryStats({
+-  user,
+-  start,
+-  end,
+-  totalIncome,
+-  totalExpense,
+-}: {
+-  user: User;
+-  start: string;
+-  end: string;
+-  totalIncome: string;
+-  totalExpense: string;
+-}) {
+-  const [breakdown, periodIncomes, periodExpenses] = await Promise.all([
+-    categoryBreakdown(user.id, start, end),
+-    listIncomeInPeriod(user.id, start, end),
+-    listExpenseInPeriod(user.id, start, end),
+-  ]);
+-
+-  const incomeRows = toCategoryProgressRows(breakdown.income, "income", totalIncome);
+-  const expenseRows = toCategoryProgressRows(breakdown.expense, "expense", totalExpense);
+-  // บิล POS ที่ยกเลิกไม่เข้าหน้าสถิติเลย (ยอดรวมจาก server กรองแล้ว —
+-  // ถ้าปล่อยเข้ากลุ่มรายการ ตัวเลขสองที่จะไม่ตรงกัน)
+-  const incomeEntries = groupEntriesByCategory(
+-    periodIncomes.filter((i) => i.voidedAt == null),
+-  );
+-  const expenseEntries = groupEntriesByCategory(periodExpenses);
+-
+-  return (
+-    <>
+-      {incomeRows.length > 0 && (
+-        <BreakdownSection title="รายรับตามหมวด">
+-          <CategoryProgressList
+-            rows={incomeRows}
+-            entriesByCategory={incomeEntries}
+-            currency={user.currency}
+-            tone="income"
+-          />
+-        </BreakdownSection>
+-      )}
+-
+-      {expenseRows.length > 0 && (
+-        <BreakdownSection title="รายจ่ายตามหมวด">
+-          <CategoryProgressList
+-            rows={expenseRows}
+-            entriesByCategory={expenseEntries}
+-            currency={user.currency}
+-            tone="expense"
+-          />
+-        </BreakdownSection>
+-      )}
+-    </>
+-  );
+-}
+-
+ async function ShopPartnerStats({ user, period }: { user: User; period: StatsPeriodKey }) {
+   const { start, end } = periodRange(period);
+   const shopSplit = await shopSplitProfit(user.id, start, end);
+diff --git a/docs/ai/openai-setup.md b/docs/ai/openai-setup.md
+new file mode 100644
+index 0000000..fc9ffb8
+--- /dev/null
++++ b/docs/ai/openai-setup.md
+@@ -0,0 +1,98 @@
++# OpenAI (Rizq AI) — Setup, Security & Cost Controls
++
++> อัปเดต 2026-10-28 · model ID ตรวจจากเอกสารทางการ https://developers.openai.com/api/docs/models (เปิดอ่าน 2026-10-28)
++
++## 1. สถาปัตยกรรม
++
++```
++ChatView (client) ──POST──> /api/chat · /api/chat/scan · /api/booth/[id]/chat · /api/personal/chat(/scan) · /api/ai/scan-slip
++                              │ auth (session) → validate → input limits → rate limit ต่อผู้ใช้ → token budget
++                              ▼
++        lib/ai-chat · lib/booth-ai-chat · lib/personal-ai-chat · lib/ai-slip   (prompt + tool schema + parse ผลลัพธ์)
++                              ▼
++        lib/ai/openai-client.ts  (server-only · Responses API · store:false · timeout/retry · error classification)
++                              ▼
++        lib/ai/openai-config.ts  (env → model · limits · reasoning effort · classifyAiError)
++```
++
++- **ตัวเลขการเงินไม่ได้มาจาก model:** model ทำหน้าที่เลือก tool (`record_entry`, `get_financial_summary` ฯลฯ) และดึงข้อมูลจากข้อความ/รูปเท่านั้น ยอดรายรับ รายจ่าย กำไร และเงินคงเหลือคำนวณจาก DB แล้วจัดรูปด้วย template (`lib/rizq-summary.ts`, `formatBoothSummaryAnswer`, `formatPersonalSummaryAnswer`) ค่าที่ model ส่งกลับ (หมวด วันที่ ช่องทางจ่าย) ถูกตรวจซ้ำฝั่ง server ก่อนบันทึก
++- **ข้อมูลที่ส่งไป OpenAI:** ข้อความที่ผู้ใช้พิมพ์ วันที่วันนี้ รายชื่อหมวด ชื่อบูธ caption และรูปสลิป/ใบเสร็จ ไม่ส่งอีเมล user id ประวัติแชท หรือยอดเงินในบัญชี
++- `store: false` — ไม่ให้ OpenAI เก็บ response ไว้ดึงภายหลัง (การเก็บข้อมูลเพื่อ abuse monitoring เป็นไปตามนโยบายของ OpenAI)
++
++## 2. Environment variables (server-only)
++
++| ตัวแปร | บังคับ | ความหมาย |
++|---|---|---|
++| `OPENAI_API_KEY` | ✔ | API key — **ห้ามใช้ prefix `NEXT_PUBLIC_`** · ห้าม commit · แยก key ต่อ environment |
++| `OPENAI_MODEL` | ✔ | model หลัก (primary tier: งานวิเคราะห์/อธิบายผลในอนาคต) |
++| `OPENAI_MODEL_ROUTINE` | – | model สำหรับงาน routine: parse แชท, อ่านสลิป/ใบเสร็จ · ไม่ตั้ง = ใช้ `OPENAI_MODEL` |
++| `OPENAI_REASONING_EFFORT` | – | ค่าเริ่มต้น `low` · ค่าที่รับ: none, minimal, low, medium, high, xhigh · `off` = ไม่ส่งพารามิเตอร์ |
++
++**ไม่ได้ตั้ง key หรือ model:** AI ถูกปิดแบบปลอดภัย แชทตอบ "Rizq ยังไม่พร้อม" และการสแกนตอบ "ระบบอ่านสลิปใช้งานไม่ได้ชั่วคราว…" โดยไม่มี hard-coded fallback model
++
++**ค่าที่ตั้งใน `.env.local` ตอนนี้:** `OPENAI_MODEL=gpt-6.1-sol`, `OPENAI_MODEL_ROUTINE=gpt-6-luna`
++
++| Model ID (เอกสารทางการ 2026-10-28) | บทบาท | Input / Output ต่อ 1M tokens |
++|---|---|---|
++| `gpt-6-astra` | Flagship ล่าสุด | $10 / $50 |
++| `gpt-6.1-sol` | ใกล้เคียง Astra ราคาต่ำกว่า | $2 / $10 |
++| `gpt-6-luna` | ประหยัดสุด และเป็นตัวแทนอย่างเป็นทางการของ `gpt-4.1-mini` ซึ่งถูกปิดวันที่ 14 ม.ค. 2027 | $0.1 / $0.5 |
++
++ทั้งสามรุ่นต้องใช้ Responses API เพื่อเรียก tool และไม่รองรับ reasoning `none` (ยกเว้น Luna) จึงตั้งค่าเริ่มต้นเป็น `low`
++สลับ model ได้ด้วยการแก้ env เท่านั้น ไม่ต้องแก้โค้ด แต่ต้องตรวจ model ID ที่หน้า Models ก่อนทุกครั้ง
++
++## 3. ขอ API key
++
++1. เข้า https://platform.openai.com/api-keys ด้วยบัญชีองค์กรหรือ project ที่จะใช้ (บิล API **แยกจาก ChatGPT subscription**)
++2. สร้าง key แยกสำหรับ development และ production (ควรแยก project ด้วย)
++3. ตั้ง spend limit หรือ spend alert ของ organization/project ที่ OpenAI platform (ดู https://developers.openai.com/api/docs/guides/spend-limits) เมื่อถึง hard limit คำขอจะได้ 429 และแอปจะแสดงข้อความ "ระบบมีปัญหา/ใช้งานไม่ได้ชั่วคราว"
++4. ใส่ key ใน `.env.local` (local) หรือ Vercel → Project → Settings → Environment Variables (Production/Preview แยกกัน) **ห้ามเปิด "Expose to browser" และห้ามตั้งชื่อเป็น `NEXT_PUBLIC_*`**
++
++> **ข้อจำกัด:** แอปไม่ได้คุมวงเงินฝั่ง OpenAI วงเงินต้องตั้งที่ OpenAI platform ส่วน token budget ใน Rizance (`lib/token-budget.ts`) เป็นโควตาต่อผู้ใช้ตามแพ็ก ใช้ค่าประมาณคงที่ต่อการเรียก (rizq_chat 1,500 · scan_slip 800) ไม่ใช่ usage จริง
++
++## 4. Cost & safety controls ในโค้ด
++
++| Control | ค่า | ที่อยู่ |
++|---|---|---|
++| Auth | session ของผู้ใช้ทุก endpoint (personal ต้องผ่าน `personalApiGuard` ก่อน) | routes |
++| Input limits | ข้อความ ≤ 1,000 ตัวอักษร · caption ≤ 300 · รูป base64 ≤ 6,000,000 ตัวอักษร · ตรวจ**ก่อน**บันทึกข้อความและหัก token | `lib/ai/input-limits.ts` |
++| Rate limit | 20 requests/นาที/ผู้ใช้ (in-memory ต่อ instance) → 429 `rate_limited` | `lib/rate-limit.ts` `aiRateLimitExceeded` |
++| Token budget | โควตารายเดือนตามแพ็ก → 429 `quota_exceeded` (รวม `/api/ai/scan-slip` ซึ่งเดิมไม่มี) | `lib/token-budget.ts` |
++| max_output_tokens | chat 2,000 · slip 2,000 · receipt 4,000 · analysis 4,000 (รวม reasoning tokens) | `AI_TASK_LIMITS` |
++| Timeout ต่อ attempt | chat 20s · slip 45s · receipt 60s · analysis 60s | `AI_TASK_LIMITS` |
++| Retry | สูงสุด 1 ครั้ง (SDK retry เฉพาะ error ชั่วคราว) — ไม่มี retry ไม่จำกัด | `AI_MAX_RETRIES` |
++| Model selection | จาก env เท่านั้น — client เลือก model ไม่ได้ | `resolveModel` |
++| Error handling | จัดประเภท: not_configured · auth · forbidden · model_unavailable · insufficient_quota · rate_limited · timeout · connection · bad_request · upstream · incomplete | `classifyAiError` |
++| Logging | `[ai] openai request failed {task, model, kind, status, code, requestId}` — ไม่มี key, prompt, รูป หรือ message ดิบ | `lib/ai/openai-client.ts` |
++
++## 5. ทดสอบ
++
++```bash
++# Unit/integration (ไม่มี network, ไม่มี DB, ใช้ fake upstream)
++npm run test:openai
++
++# Real API smoke test — ต้องมี key จริงใน .env.local และยืนยันด้วย --confirm
++# โหลดเฉพาะ OPENAI_* · ลบ DATABASE_URL ออกจาก process · ~4 requests
++npm run smoke:openai -- --confirm
++```
++
++> ⚠️ อย่ารัน `npm run dev` เพื่อทดสอบ AI จนกว่า `.env.local` จะชี้ DB local — ปัจจุบัน `DATABASE_URL` ชี้ Production และ `STRIPE_SECRET_KEY` เป็น LIVE (ดู `docs/audit/rizance-release-gates.md` G0)
++
++## 6. Monitoring
++
++- OpenAI platform → Usage: ดูค่าใช้จ่ายและ tokens แยกตาม project หรือ model
++- Rate limits ของ project/tier: https://platform.openai.com/settings/organization/limits
++- Vercel logs: ค้น `[ai] openai request failed` แล้วดู `kind`
++  - `auth`: key ผิดหรือถูก revoke
++  - `model_unavailable` หรือ `forbidden`: project ไม่มีสิทธิ์ใช้ model หรือ ID ผิด
++  - `insufficient_quota`: วงเงินหมดหรือชน hard limit
++  - `rate_limited`: โดนจำกัดชั่วคราว
++- `requestId` ใช้อ้างอิงเวลาติดต่อ OpenAI support
++- ติดตามประกาศ deprecation: https://developers.openai.com/api/docs/deprecations
++
++## 7. Deploy checklist (Vercel)
++
++1. ตั้ง `OPENAI_API_KEY` (key ของ production), `OPENAI_MODEL`, `OPENAI_MODEL_ROUTINE` ใน Production และตั้ง Preview แยก **ก่อน** deploy โค้ดนี้ ถ้าไม่ตั้ง AI บน Production จะปิดตัวเอง
++2. ตั้ง spend limit หรือ alert ที่ OpenAI platform
++3. หลัง deploy: ส่งข้อความทดสอบ 1 ครั้งด้วยบัญชีทดสอบ แล้วตรวจ log ว่าไม่มี `[ai] openai request failed`
++4. Rollback: Vercel instant rollback ได้ทันที เพราะโค้ดเดิมใช้ `gpt-4.1-mini` ผ่าน Chat Completions และไม่ต้องใช้ env ใหม่ แต่ model นั้นจะปิดวันที่ 14 ม.ค. 2027
+diff --git a/lib/ai-chat.ts b/lib/ai-chat.ts
+index e66743a..9c0bf5c 100644
+--- a/lib/ai-chat.ts
++++ b/lib/ai-chat.ts
+@@ -1,14 +1,14 @@
+ import "server-only";
+ 
+-import OpenAI from "openai";
+-import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
++import type { FunctionTool } from "openai/resources/responses/responses";
++import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
+ import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
+ import {
+   EXPENSE_CATEGORIES,
+   INCOME_CATEGORIES,
+ } from "@/lib/expense-categories";
+ 
+-export const CHAT_PARSE_MODEL = "gpt-4.1-mini";
++// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
+ 
+ export type ParsedEntry = {
+   kind: "income" | "expense" | null;
+@@ -42,12 +42,6 @@ function emptyParsed(reply: string, error = false): ParsedEntry {
+   };
+ }
+ 
+-function getClient(): OpenAI | null {
+-  const apiKey = process.env.OPENAI_API_KEY;
+-  if (!apiKey) return null;
+-  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
+-}
+-
+ function isValidDateString(value: unknown): value is string {
+   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+ }
+@@ -96,100 +90,91 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedEntry {
+   };
+ }
+ 
+-function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
++function buildTools(todayDate: string): FunctionTool[] {
+   const incomeList = INCOME_CATEGORIES.map((c) => `${c.key} (${c.label})`).join(", ");
+   const expenseList = EXPENSE_CATEGORIES.map((c) => `${c.key} (${c.label})`).join(", ");
+ 
+   return [
+-    {
+-      type: "function",
+-      function: {
+-        name: "record_entry",
+-        description:
+-          "บันทึกรายรับหรือรายจ่ายเมื่อผู้ใช้บอกว่าซื้อ จ่าย ขาย หรือได้เงิน พร้อมจำนวนเงิน",
+-        parameters: {
+-          type: "object",
+-          properties: {
+-            kind: {
+-              type: ["string", "null"],
+-              enum: ["income", "expense", null],
+-              description: "income=รายรับ(ขาย/ได้เงิน), expense=รายจ่าย(ซื้อ/จ่าย)",
+-            },
+-            amount: {
+-              type: ["number", "null"],
+-              description: "จำนวนเงินตัวเลขล้วน",
+-            },
+-            category: {
+-              type: ["string", "null"],
+-              description:
+-                `ถ้า income เลือก key จาก: ${incomeList}\n` +
+-                `ถ้า expense เลือก key จาก: ${expenseList}\n` +
+-                "ถ้าผู้ใช้ระบุหมวดมาด้วย (เช่น 'ค่าไฟ สาธารณูปโภค', 'กาแฟ วัตถุดิบ') ให้ใช้ key ที่ตรงกับที่ผู้ใช้บอกก่อน",
+-            },
+-            payment_method: {
+-              type: ["string", "null"],
+-              enum: ["cash", "transfer", null],
+-            },
+-            note: {
+-              type: ["string", "null"],
+-              description: "รายละเอียดสั้นๆ เช่นชื่อสินค้า",
+-            },
+-            entry_date: {
+-              type: ["string", "null"],
+-              description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
+-            },
+-            confidence: {
+-              type: "string",
+-              enum: ["low", "medium", "high"],
+-            },
+-            reply: {
+-              type: ["string", "null"],
+-              description:
+-                "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
+-            },
++    functionTool(
++      "record_entry",
++      "บันทึกรายรับหรือรายจ่ายเมื่อผู้ใช้บอกว่าซื้อ จ่าย ขาย หรือได้เงิน พร้อมจำนวนเงิน",
++      {
++        type: "object",
++        properties: {
++          kind: {
++            type: ["string", "null"],
++            enum: ["income", "expense", null],
++            description: "income=รายรับ(ขาย/ได้เงิน), expense=รายจ่าย(ซื้อ/จ่าย)",
++          },
++          amount: {
++            type: ["number", "null"],
++            description: "จำนวนเงินตัวเลขล้วน",
++          },
++          category: {
++            type: ["string", "null"],
++            description:
++              `ถ้า income เลือก key จาก: ${incomeList}\n` +
++              `ถ้า expense เลือก key จาก: ${expenseList}\n` +
++              "ถ้าผู้ใช้ระบุหมวดมาด้วย (เช่น 'ค่าไฟ สาธารณูปโภค', 'กาแฟ วัตถุดิบ') ให้ใช้ key ที่ตรงกับที่ผู้ใช้บอกก่อน",
++          },
++          payment_method: {
++            type: ["string", "null"],
++            enum: ["cash", "transfer", null],
++          },
++          note: {
++            type: ["string", "null"],
++            description: "รายละเอียดสั้นๆ เช่นชื่อสินค้า",
++          },
++          entry_date: {
++            type: ["string", "null"],
++            description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
++          },
++          confidence: {
++            type: "string",
++            enum: ["low", "medium", "high"],
++          },
++          reply: {
++            type: ["string", "null"],
++            description:
++              "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
+           },
+-          required: ["kind", "amount", "confidence"],
+-          additionalProperties: false,
+         },
++        required: ["kind", "amount", "confidence"],
++        additionalProperties: false,
+       },
+-    },
+-    {
+-      type: "function",
+-      function: {
+-        name: "get_financial_summary",
+-        description:
+-          "ดึงข้อมูลสรุปการเงินเมื่อผู้ใช้ถามเกี่ยวกับกำไร รายรับ รายจ่าย เงินคงเหลือ หรือสถานะการเงิน",
+-        parameters: {
+-          type: "object",
+-          properties: {
+-            period: {
+-              type: "string",
+-              enum: ["today", "month", "last_7", "last_30", "all"],
+-              description:
+-                "ช่วงเวลา: today=วันนี้, month=เดือนนี้, last_7=7วัน, last_30=30วัน, all=ทั้งหมด",
+-            },
+-            metric: {
+-              type: "string",
+-              enum: ["summary", "on_hand", "category", "income_by_method"],
+-              description:
+-                "summary=กำไร/รายรับ/รายจ่าย, on_hand=เงินคงเหลือ, category=แยกตามหมวด, income_by_method=ยอดรับแยกเงินสดกับเงินโอนในช่วงที่ถาม",
+-            },
++    ),
++    functionTool(
++      "get_financial_summary",
++      "ดึงข้อมูลสรุปการเงินเมื่อผู้ใช้ถามเกี่ยวกับกำไร รายรับ รายจ่าย เงินคงเหลือ หรือสถานะการเงิน",
++      {
++        type: "object",
++        properties: {
++          period: {
++            type: "string",
++            description:
++              "ช่วงเวลา: today=วันนี้, month=เดือนนี้, last_7=7วัน, last_30=30วัน, all=ทั้งหมด หากระบุชื่อเดือนใช้ YYYY-MM ปี ค.ศ. เช่น กันยายน 2569 = 2026-09 ถ้าไม่ระบุปีใช้ปีของวันนี้ หลายเดือนที่ต้องเปรียบเทียบให้ใช้ unsupported",
++          },
++          metric: {
++            type: "string",
++            enum: ["summary", "on_hand", "category", "food_cost", "business_advice"],
++            description:
++              "summary=สรุป, on_hand=เงินคงเหลือ, category=แยกหมวด, food_cost=ฟู้ดคอสต์หรือต้นทุนอาหาร, business_advice=วิเคราะห์หรือสนทนาต่อเรื่องโปรโมชัน การตลาด หรือแผนธุรกิจ",
+           },
+-          required: ["period", "metric"],
+-          additionalProperties: false,
+         },
++        required: ["period", "metric"],
++        additionalProperties: false,
+       },
+-    },
++    ),
+   ];
+ }
+ 
+-function buildPrompt(todayDate: string): string {
++function buildPrompt(text: string, todayDate: string): string {
+   return (
++    `ผู้ใช้พิมพ์: "${text}"\n` +
+     `วันนี้คือ ${todayDate}\n` +
+     "เลือกการทำงานที่เหมาะสม:\n" +
+     "- ถ้าเป็นการบันทึกรายรับ/รายจ่ายที่ชัดเจน (เช่น 'ซื้อกาแฟ 100') → เรียก record_entry\n" +
+     "- ถ้าถามสรุปการเงิน กำไร รายรับ รายจ่าย เงินคงเหลือ หรือหมวดค่าใช้จ่าย → เรียก get_financial_summary เท่านั้น (ห้ามตอบสรุปเป็นข้อความเอง)\n" +
+-    "- ถ้าถามยอดรับหรือยอดขายแยกเงินสดกับเงินโอน เช่น 'วันนี้ยอดขายเท่าไร แยกสดกับโอน' → ใช้ metric=income_by_method ถ้าถามว่าเงินเหลือเท่าไร → ใช้ metric=on_hand\n" +
+     "- ถ้าทักทาย คุยทั่วไป หรือไม่ใช่ทั้งสองอย่าง → ตอบเป็นข้อความภาษาไทยโดยไม่เรียก tool\n" +
+     "สำหรับ record_entry: ถ้าข้อมูลไม่พอ (ไม่มีจำนวนเงิน) ใส่ reply ถามกลับ ห้ามเดา amount\n" +
+     "สำหรับ record_entry: หมวดหมู่เลือก key จาก list เท่านั้น\n" +
+@@ -198,82 +183,65 @@ function buildPrompt(todayDate: string): string {
+   );
+ }
+ 
+-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
+-  try {
+-    return JSON.parse(argumentsJson) as Record<string, unknown>;
+-  } catch {
+-    return {};
+-  }
+-}
+-
+ export async function parseUserMessage(
+   text: string,
+   todayDate: string,
+-  recentQuestions: readonly string[] = [],
++  shop?: { name: string; history: { role: "assistant" | "user"; content: string }[] },
+ ): Promise<RizqAction> {
+-  const periodFollowUp = getRizqFollowUpPeriod(text);
+-  if (periodFollowUp === "unsupported" || periodFollowUp === "event") {
+-    return { type: "reply", reply: RIZQ_UNSUPPORTED_PERIOD };
+-  }
+-  if (periodFollowUp && recentQuestions.length === 0) {
+-    return { type: "reply", reply: RIZQ_CLARIFY_METRIC };
+-  }
+-  const client = getClient();
+-  if (!client) {
+-    return { type: "error", reply: "Rizq ยังไม่พร้อม" };
+-  }
+-
+-  try {
+-    const tools = buildTools(todayDate);
+-    const completion = await client.chat.completions.create({
+-      model: CHAT_PARSE_MODEL,
+-      tools: periodFollowUp
+-        ? tools.filter((tool) => tool.type === "function" && tool.function.name === "get_financial_summary")
+-        : tools,
+-      tool_choice: "auto",
+-      messages: [
+-        { role: "system", content: `${buildPrompt(todayDate)}\n${RIZQ_HISTORY_PROMPT}` },
+-        ...recentQuestions.map((content) => ({ role: "user" as const, content })),
+-        { role: "user", content: text },
+-      ],
+-    });
+-
+-    const message = completion.choices[0]?.message;
+-    const toolCalls = message?.tool_calls;
++  const result = await callOpenAI("chat_parse", {
++    instructions: "คุณเป็น Rizq ผู้ช่วยเจ้าของกิจการ ใช้ชื่อร้านและบทสนทนาเป็นบริบท ไม่ถามสิ่งที่รู้แล้ว เมื่อข้อความตอบคำถามก่อนหน้าให้ดำเนินเรื่องเดิมต่อ ถาม Food Cost ให้เลือก food_cost คำปรึกษาเรื่องส่วนลดหรือคำตอบต่อเนื่องให้เลือก business_advice ใช้ช่วงก่อนหน้าถ้าเกี่ยวข้อง มิฉะนั้นใช้ month เมื่อไม่ได้ระบุ ห้ามใช้ตัวเลขสมมติหรือประวัติแชทสร้างรายการบัญชี บันทึกเฉพาะธุรกรรมที่เกิดขึ้นแล้วในข้อความล่าสุด",
++    input: shop ? [
++      { role: "user", content: "ชื่อกิจการในบัญชี: " + shop.name },
++      ...shop.history,
++      { role: "user", content: buildPrompt(text, todayDate) },
++    ] : buildPrompt(text, todayDate),
++    tools: buildTools(todayDate),
++    toolChoice: "auto",
++  });
+ 
+-    if (toolCalls && toolCalls.length > 0) {
+-      const call = toolCalls[0];
+-      if (call.type === "function") {
+-        const out = parseToolArgs(call.function.arguments);
++  if (!result.ok) {
++    return {
++      type: "error",
++      reply:
++        result.error.kind === "not_configured"
++          ? "Rizq ยังไม่พร้อม"
++          : "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง",
++    };
++  }
+ 
+-        if (call.function.name === "get_financial_summary") {
+-          const period = periodFollowUp ?? (typeof out.period === "string" ? out.period : "month");
+-          const metric = typeof out.metric === "string" ? out.metric : "summary";
+-          return { type: "query", period, metric };
+-        }
++  const call = result.functionCall;
++  if (call) {
++    const out = call.args;
+ 
+-        if (!periodFollowUp && call.function.name === "record_entry") {
+-          const entry = parseRecordArgs(out);
+-          if (entry.reply) {
+-            return { type: "reply", reply: entry.reply };
+-          }
+-          return { type: "record", entry };
+-        }
++    if (call.name === "get_financial_summary") {
++      const period = out.period;
++      if (typeof period !== "string" || !/^(today|month|last_7|last_30|all|[12]\d{3}-(0[1-9]|1[0-2]))$/.test(period)) {
++        return { type: "reply", reply: "กรุณาระบุช่วงเวลาเดียว เช่น กันยายน 2569" };
+       }
++      const metric = typeof out.metric === "string" ? out.metric : "summary";
++      return { type: "query", period, metric };
+     }
+ 
+-    const replyText = message?.content?.trim();
+-    if (replyText) {
+-      return { type: "reply", reply: replyText };
++    if (call.name === "record_entry") {
++      // Never allow a historical amount or a hypothetical scenario to be posted
++      // solely on the strength of a contextual classification.
++      if (shop?.history.length) return parseUserMessage(text, todayDate);
++      const entry = parseRecordArgs(out);
++      if (entry.reply) {
++        return { type: "reply", reply: entry.reply };
++      }
++      return { type: "record", entry };
+     }
++  }
+ 
+-    return {
+-      type: "reply",
+-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ซื้อกาแฟ 100'",
+-    };
+-  } catch {
+-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
++  if (result.text) {
++    return { type: "reply", reply: result.text };
+   }
++
++  return {
++    type: "reply",
++    reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ซื้อกาแฟ 100'",
++  };
+ }
+ 
+ /** @deprecated Use parseUserMessage — kept for callers still on ParsedEntry shape. */
+diff --git a/lib/ai-slip.ts b/lib/ai-slip.ts
+index 29692c3..b080c96 100644
+--- a/lib/ai-slip.ts
++++ b/lib/ai-slip.ts
+@@ -1,14 +1,14 @@
+ import "server-only";
+ 
+-import OpenAI from "openai";
+-import sharp from "sharp";
++import type { FunctionTool, ResponseInputContent } from "openai/resources/responses/responses";
++import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
+ import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
+ import {
+   EXPENSE_CATEGORIES,
+   INCOME_CATEGORIES,
+ } from "@/lib/expense-categories";
+ 
+-export const SLIP_SCAN_MODEL = "gpt-4.1-mini";
++// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
+ 
+ export type SlipScanResult = {
+   amount: number | null;
+@@ -17,6 +17,8 @@ export type SlipScanResult = {
+   category: string | null;
+   merchantName: string | null;
+   confidence: "low" | "medium" | "high";
++  /** true = เรียก AI ไม่สำเร็จ (ไม่ได้ตั้งค่า / key ผิด / upstream ล่ม) — ไม่ใช่ "อ่านไม่ชัด" */
++  unavailable?: true;
+ };
+ 
+ function emptySlipScanResult(): SlipScanResult {
+@@ -30,88 +32,46 @@ function emptySlipScanResult(): SlipScanResult {
+   };
+ }
+ 
+-function getClient(): OpenAI | null {
+-  const apiKey = process.env.OPENAI_API_KEY;
+-  if (!apiKey) return null;
+-  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
+-}
+-
+ function isValidDateString(value: unknown): value is string {
+   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+ }
+ 
+-function buildExtractSlipTool(
+-  categoryList: string,
+-): OpenAI.Chat.Completions.ChatCompletionTool {
+-  return {
+-    type: "function",
+-    function: {
+-      name: "extract_slip",
+-      description: "Extract structured payment slip or receipt fields",
+-      parameters: {
+-        type: "object",
+-        properties: {
+-          amount: {
+-            type: ["number", "null"],
+-            description: "จำนวนเงินเป็นตัวเลขล้วน",
+-          },
+-          entry_date: {
+-            type: ["string", "null"],
+-            description: "วันที่รูปแบบ YYYY-MM-DD (ค.ศ.)",
+-          },
+-          payment_method: {
+-            type: ["string", "null"],
+-            enum: ["cash", "transfer", null],
+-          },
+-          category: {
+-            type: ["string", "null"],
+-            description: `เลือก key จากรายการนี้เท่านั้น: ${categoryList}`,
+-          },
+-          merchant_name: {
+-            type: ["string", "null"],
+-            description: "ชื่อร้าน ผู้รับเงิน หรือคู่รายการที่เห็นในภาพ",
+-          },
+-          confidence: {
+-            type: "string",
+-            enum: ["low", "medium", "high"],
+-          },
++function buildExtractSlipTool(categoryList: string): FunctionTool {
++  return functionTool(
++    "extract_slip",
++    "Extract structured payment slip or receipt fields",
++    {
++      type: "object",
++      properties: {
++        amount: {
++          type: ["number", "null"],
++          description: "จำนวนเงินเป็นตัวเลขล้วน",
++        },
++        entry_date: {
++          type: ["string", "null"],
++          description: "วันที่รูปแบบ YYYY-MM-DD (ค.ศ.)",
++        },
++        payment_method: {
++          type: ["string", "null"],
++          enum: ["cash", "transfer", null],
++        },
++        category: {
++          type: ["string", "null"],
++          description: `เลือก key จากรายการนี้เท่านั้น: ${categoryList}`,
++        },
++        merchant_name: {
++          type: ["string", "null"],
++          description: "ชื่อร้าน ผู้รับเงิน หรือคู่รายการที่เห็นในภาพ",
++        },
++        confidence: {
++          type: "string",
++          enum: ["low", "medium", "high"],
+         },
+-        required: ["amount", "confidence"],
+-        additionalProperties: false,
+       },
++      required: ["amount", "confidence"],
++      additionalProperties: false,
+     },
+-  };
+-}
+-
+-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
+-  try {
+-    return JSON.parse(argumentsJson) as Record<string, unknown>;
+-  } catch {
+-    return {};
+-  }
+-}
+-
+-// Uniform images have no document content. Reject them before the model can invent a draft.
+-async function hasScanImageContent(imageBase64: string): Promise<boolean> {
+-  try {
+-    const pixels = await sharp(Buffer.from(imageBase64, "base64"), { limitInputPixels: 16_000_000 })
+-      .resize({ width: 256, height: 256, fit: "inside", withoutEnlargement: true })
+-      .flatten({ background: "#fff" })
+-      .greyscale()
+-      .raw()
+-      .toBuffer();
+-
+-    let darkest = 255;
+-    let lightest = 0;
+-    for (const value of pixels) {
+-      darkest = Math.min(darkest, value);
+-      lightest = Math.max(lightest, value);
+-      if (lightest - darkest > 3) return true;
+-    }
+-    return false;
+-  } catch {
+-    return false;
+-  }
++  );
+ }
+ 
+ export async function scanSlip(
+@@ -121,9 +81,6 @@ export async function scanSlip(
+   slipType: "transfer" | "receipt",
+   caption?: string,
+ ): Promise<SlipScanResult> {
+-  const client = getClient();
+-  if (!client || !(await hasScanImageContent(imageBase64))) return emptySlipScanResult();
+-
+   const categories = kind === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+   const categoryList = categories.map((c) => `${c.key} (${c.label})`).join(", ");
+   const validKeys = new Set<string>(categories.map((c) => c.key));
+@@ -138,48 +95,45 @@ export async function scanSlip(
+         "ถ้าผู้ใช้พูดว่า 'วัตถุดิบ' หมายถึง materials เสมอ"
+       : "";
+ 
+-  try {
+-    const completion = await client.chat.completions.create({
+-      model: SLIP_SCAN_MODEL,
+-      tools: [buildExtractSlipTool(categoryList)],
+-      tool_choice: { type: "function", function: { name: "extract_slip" } },
+-      messages: [
+-        {
+-          role: "user",
+-          content: [
+-            {
+-              type: "text",
+-              text:
+-                `${anchor}\n` +
+-                "ดึงข้อมูลตามที่เห็นจริงเท่านั้น ถ้าอ่านไม่ออกให้ใส่ null และห้ามเดา\n" +
+-                `kind ปัจจุบันคือ ${kind}\n` +
+-                `หมวดหมู่เลือก key จากรายการนี้เท่านั้น: ${categoryList}\n` +
+-                "ให้ confidence ตามความชัดและความแน่ใจของข้อมูลในภาพ\n" +
+-                THAI_BE_DATE_PROMPT +
+-                captionHint,
+-            },
+-            {
+-              type: "image_url",
+-              image_url: {
+-                url: `data:${mediaType};base64,${imageBase64}`,
+-              },
+-            },
+-          ],
+-        },
+-      ],
+-    });
++  const result = await callOpenAI("slip_scan", {
++    input: [
++      {
++        role: "user",
++        content: [
++          {
++            type: "input_text",
++            text:
++              `${anchor}\n` +
++              "ดึงข้อมูลตามที่เห็นจริงเท่านั้น ถ้าอ่านไม่ออกให้ใส่ null และห้ามเดา\n" +
++              `kind ปัจจุบันคือ ${kind}\n` +
++              `หมวดหมู่เลือก key จากรายการนี้เท่านั้น: ${categoryList}\n` +
++              "ให้ confidence ตามความชัดและความแน่ใจของข้อมูลในภาพ\n" +
++              THAI_BE_DATE_PROMPT +
++              captionHint,
++          },
++          {
++            type: "input_image",
++            image_url: `data:${mediaType};base64,${imageBase64}`,
++            detail: "auto",
++          },
++        ],
++      },
++    ],
++    tools: [buildExtractSlipTool(categoryList)],
++    toolChoice: { type: "function", name: "extract_slip" },
++  });
+ 
+-    const toolCalls = completion.choices[0]?.message?.tool_calls;
+-    if (!toolCalls || toolCalls.length === 0) {
+-      return emptySlipScanResult();
+-    }
++  if (!result.ok) {
++    return { ...emptySlipScanResult(), unavailable: true };
++  }
+ 
+-    const call = toolCalls[0];
+-    if (call.type !== "function") {
+-      return emptySlipScanResult();
+-    }
++  const call = result.functionCall;
++  if (!call || call.name !== "extract_slip") {
++    return emptySlipScanResult();
++  }
+ 
+-    const out = parseToolArgs(call.function.arguments);
++  try {
++    const out = call.args;
+ 
+     const category =
+       typeof out.category === "string" && validKeys.has(out.category)
+@@ -230,76 +184,74 @@ export type ReceiptScanResult = {
+   totalAmount: number | null;
+   items: ReceiptLineScan[];
+   confidence: "low" | "medium" | "high";
++  /** true = เรียก AI ไม่สำเร็จ — ผู้เรียกไม่ควร fallback ไปสแกนซ้ำ */
++  unavailable?: true;
+ };
+ 
+-const EXTRACT_RECEIPT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+-  type: "function",
+-  function: {
+-    name: "extract_receipt_items",
+-    description:
+-      "แยกรายการสินค้าทุกบรรทัดจากใบเสร็จ พร้อมราคาและหมวดหมู่แต่ละรายการ",
+-    parameters: {
+-      type: "object",
+-      properties: {
+-        merchantName: {
+-          type: ["string", "null"],
+-          description: "ชื่อร้านค้า",
+-        },
+-        entryDate: {
+-          type: ["string", "null"],
+-          description: "วันที่บนใบเสร็จ format YYYY-MM-DD (แปลง พ.ศ. → ค.ศ.)",
+-        },
+-        paymentMethod: {
+-          type: ["string", "null"],
+-          enum: ["cash", "transfer", null],
+-          description: "ช่องทางชำระเงิน",
+-        },
+-        totalAmount: {
+-          type: ["number", "null"],
+-          description: "ยอดรวมทั้งหมดบนใบเสร็จ (ไม่ใช่ sum รายการ)",
+-        },
++const EXTRACT_RECEIPT_TOOL: FunctionTool = functionTool(
++  "extract_receipt_items",
++  "แยกรายการสินค้าทุกบรรทัดจากใบเสร็จ พร้อมราคาและหมวดหมู่แต่ละรายการ",
++  {
++    type: "object",
++    properties: {
++      merchantName: {
++        type: ["string", "null"],
++        description: "ชื่อร้านค้า",
++      },
++      entryDate: {
++        type: ["string", "null"],
++        description: "วันที่บนใบเสร็จ format YYYY-MM-DD (แปลง พ.ศ. → ค.ศ.)",
++      },
++      paymentMethod: {
++        type: ["string", "null"],
++        enum: ["cash", "transfer", null],
++        description: "ช่องทางชำระเงิน",
++      },
++      totalAmount: {
++        type: ["number", "null"],
++        description: "ยอดรวมทั้งหมดบนใบเสร็จ (ไม่ใช่ sum รายการ)",
++      },
++      items: {
++        type: "array",
++        description: "รายการสินค้าทุกบรรทัด (ไม่รวมแถวยอดรวม ภาษี ส่วนลด)",
+         items: {
+-          type: "array",
+-          description: "รายการสินค้าทุกบรรทัด (ไม่รวมแถวยอดรวม ภาษี ส่วนลด)",
+-          items: {
+-            type: "object",
+-            properties: {
+-              note: {
+-                type: "string",
+-                description: "ชื่อรายการ เช่น 'ลองบัดเลปอนท์ 2 ถุง×115'",
+-              },
+-              amount: {
+-                type: "number",
+-                description: "ราคารายการนี้ (บวกเสมอ ไม่รวมยอดรวม)",
+-              },
+-              category: {
+-                type: ["string", "null"],
+-                description:
+-                  "หมวดหมู่: materials=วัตถุดิบ, equipment=อุปกรณ์, " +
+-                  "beverages=เครื่องดื่ม, packaging=บรรจุภัณฑ์, " +
+-                  "utilities=สาธารณูปโภค, other=อื่นๆ",
+-              },
+-              confidence: {
+-                type: "string",
+-                enum: ["low", "medium", "high"],
+-                description: "ความมั่นใจในการอ่านรายการนี้",
+-              },
++          type: "object",
++          properties: {
++            note: {
++              type: "string",
++              description: "ชื่อรายการ เช่น 'ลองบัดเลปอนท์ 2 ถุง×115'",
++            },
++            amount: {
++              type: "number",
++              description: "ราคารายการนี้ (บวกเสมอ ไม่รวมยอดรวม)",
++            },
++            category: {
++              type: ["string", "null"],
++              description:
++                "หมวดหมู่: materials=วัตถุดิบ, equipment=อุปกรณ์, " +
++                "beverages=เครื่องดื่ม, packaging=บรรจุภัณฑ์, " +
++                "utilities=สาธารณูปโภค, other=อื่นๆ",
++            },
++            confidence: {
++              type: "string",
++              enum: ["low", "medium", "high"],
++              description: "ความมั่นใจในการอ่านรายการนี้",
+             },
+-            required: ["note", "amount", "confidence"],
+-            additionalProperties: false,
+           },
+-        },
+-        confidence: {
+-          type: "string",
+-          enum: ["low", "medium", "high"],
+-          description: "ความมั่นใจรวมของใบเสร็จทั้งใบ",
++          required: ["note", "amount", "confidence"],
++          additionalProperties: false,
+         },
+       },
+-      required: ["items", "confidence"],
+-      additionalProperties: false,
++      confidence: {
++        type: "string",
++        enum: ["low", "medium", "high"],
++        description: "ความมั่นใจรวมของใบเสร็จทั้งใบ",
++      },
+     },
++    required: ["items", "confidence"],
++    additionalProperties: false,
+   },
+-};
++);
+ 
+ function emptyReceiptScanResult(): ReceiptScanResult {
+   return {
+@@ -318,14 +270,10 @@ export async function scanReceipt(
+   kind: "income" | "expense",
+   caption?: string,
+ ): Promise<ReceiptScanResult> {
+-  const client = getClient();
+-  if (!client || !(await hasScanImageContent(imageBase64))) return emptyReceiptScanResult();
+-
+   const systemPrompt = `คุณคือผู้ช่วยอ่านใบเสร็จสำหรับร้านค้าไทย
+ ${THAI_BE_DATE_PROMPT}
+ 
+ กฎสำคัญ:
+-- หากภาพว่าง ไม่ใช่ใบเสร็จ หรืออ่านข้อความไม่ได้ ให้ส่ง items เป็น [] และ confidence เป็น low
+ - แยกทุกบรรทัดที่มีชื่อสินค้า + ราคา
+ - ไม่รวมแถว: ยอดรวม, ภาษี, ส่วนลด, ค่าบริการ, ค่าส่ง
+ - amount ต้องเป็นตัวเลขบวกเสมอ
+@@ -333,50 +281,44 @@ ${THAI_BE_DATE_PROMPT}
+ - category ใช้ภาษาอังกฤษ: materials, equipment, beverages, packaging, utilities, other
+ - ถ้าไม่รู้ category → null`;
+ 
+-  const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
++  const userContent: ResponseInputContent[] = [
+     {
+-      type: "image_url",
+-      image_url: {
+-        url: `data:${mediaType};base64,${imageBase64}`,
+-        detail: "high",
+-      },
++      type: "input_image",
++      image_url: `data:${mediaType};base64,${imageBase64}`,
++      detail: "high",
+     },
+   ];
+ 
+   if (caption) {
+     userContent.push({
+-      type: "text",
++      type: "input_text",
+       text: `หมายเหตุเพิ่มเติม: ${caption}`,
+     });
+   }
+ 
+   userContent.push({
+-    type: "text",
++    type: "input_text",
+     text: `กรุณาแยกรายการจากใบเสร็จนี้ (ประเภท: ${kind === "expense" ? "รายจ่าย" : "รายรับ"})`,
+   });
+ 
+-  try {
+-    const response = await client.chat.completions.create({
+-      model: SLIP_SCAN_MODEL,
+-      max_tokens: 2000,
+-      tools: [EXTRACT_RECEIPT_TOOL],
+-      tool_choice: { type: "function", function: { name: "extract_receipt_items" } },
+-      messages: [
+-        { role: "system", content: systemPrompt },
+-        { role: "user", content: userContent },
+-      ],
+-    });
++  const result = await callOpenAI("receipt_scan", {
++    instructions: systemPrompt,
++    input: [{ role: "user", content: userContent }],
++    tools: [EXTRACT_RECEIPT_TOOL],
++    toolChoice: { type: "function", name: "extract_receipt_items" },
++  });
+ 
+-    const toolCall = response.choices[0]?.message?.tool_calls?.[0];
+-    if (
+-      !toolCall ||
+-      toolCall.type !== "function" ||
+-      toolCall.function.name !== "extract_receipt_items"
+-    ) {
+-      throw new Error("scanReceipt: AI ไม่คืน tool call");
+-    }
++  if (!result.ok) {
++    return { ...emptyReceiptScanResult(), unavailable: true };
++  }
+ 
+-    const raw = JSON.parse(toolCall.function.arguments) as {
++  const call = result.functionCall;
++  if (!call || call.name !== "extract_receipt_items") {
++    return emptyReceiptScanResult();
++  }
++
++  try {
++    const raw = call.args as {
+       merchantName?: string | null;
+       entryDate?: string | null;
+       paymentMethod?: "cash" | "transfer" | null;
+@@ -421,8 +363,6 @@ ${THAI_BE_DATE_PROMPT}
+         ? raw.confidence
+         : "low";
+ 
+-    if (confidence === "low") return emptyReceiptScanResult();
+-
+     return {
+       merchantName: raw.merchantName ?? null,
+       entryDate: isValidDateString(raw.entryDate) ? fixThaiYear(raw.entryDate) : null,
+diff --git a/lib/ai/input-limits.ts b/lib/ai/input-limits.ts
+new file mode 100644
+index 0000000..a82cf33
+--- /dev/null
++++ b/lib/ai/input-limits.ts
+@@ -0,0 +1,54 @@
++/**
++ * เพดาน input ของ endpoint ที่เรียก AI — ตรวจ "ก่อน" บันทึกข้อความและก่อนหัก token
++ * pure module (ไม่ import next/server) เพื่อ unit test ได้
++ */
++
++export const AI_INPUT_LIMITS = {
++  /** ข้อความแชท Rizq (หลัง trim) — ใช้งานจริงเป็นประโยคสั้น เช่น "ซื้อกาแฟ 100" */
++  chatTextMaxChars: 1_000,
++  /** caption ที่แนบกับรูปสลิป/ใบเสร็จ */
++  captionMaxChars: 300,
++  /** base64 ของรูป (~4.5 MB binary) — client ย่อรูปเหลือ ≤1568px ก่อนส่งอยู่แล้ว */
++  imageBase64MaxChars: 6_000_000,
++} as const;
++
++export type AiInputViolation = {
++  status: 400;
++  code: "text_too_long" | "caption_too_long" | "image_too_large";
++  message: string;
++};
++
++export function checkChatText(text: string): AiInputViolation | null {
++  if (text.length > AI_INPUT_LIMITS.chatTextMaxChars) {
++    return {
++      status: 400,
++      code: "text_too_long",
++      message: `ข้อความยาวเกินไป (สูงสุด ${AI_INPUT_LIMITS.chatTextMaxChars.toLocaleString("en-US")} ตัวอักษร)`,
++    };
++  }
++  return null;
++}
++
++export function checkImageInput(input: { imageBase64: string; caption?: unknown }): AiInputViolation | null {
++  if (input.imageBase64.length > AI_INPUT_LIMITS.imageBase64MaxChars) {
++    return {
++      status: 400,
++      code: "image_too_large",
++      message: "รูปมีขนาดใหญ่เกินไป ลองถ่ายใหม่หรือลดขนาดรูปก่อนส่ง",
++    };
++  }
++  if (typeof input.caption === "string" && input.caption.trim().length > AI_INPUT_LIMITS.captionMaxChars) {
++    return {
++      status: 400,
++      code: "caption_too_long",
++      message: `คำอธิบายรูปยาวเกินไป (สูงสุด ${AI_INPUT_LIMITS.captionMaxChars} ตัวอักษร)`,
++    };
++  }
++  return null;
++}
++
++export const AI_RATE_LIMIT_MESSAGE = "ส่งถี่เกินไป กรุณารอสักครู่แล้วลองใหม่";
++
++/** ใช้เมื่อเรียก AI ไม่สำเร็จ (ไม่ได้ตั้งค่า / key ผิด / upstream ล่ม) — แยกจาก "อ่านสลิปไม่ชัด" */
++export const AI_SCAN_UNAVAILABLE_MESSAGE =
++  "ระบบอ่านสลิปใช้งานไม่ได้ชั่วคราว ลองใหม่อีกครั้งภายหลัง หรือพิมพ์รายการเองได้ค่ะ";
+diff --git a/lib/ai/openai-client.ts b/lib/ai/openai-client.ts
+new file mode 100644
+index 0000000..806c205
+--- /dev/null
++++ b/lib/ai/openai-client.ts
+@@ -0,0 +1,184 @@
++import "server-only";
++
++/**
++ * OpenAI client กลาง — ทุกการเรียก OpenAI ของ Rizance ต้องผ่าน callOpenAI()
++ *
++ * · Responses API (`responses.create`) — GPT-6 family ต้องใช้ Responses สำหรับ tool calling
++ * · store:false — ไม่ให้ OpenAI เก็บ response ไว้ดึงภายหลัง
++ * · timeout / max_output_tokens / retry ตามงาน (AI_TASK_LIMITS) — ไม่มี retry ไม่จำกัด
++ * · error → ClassifiedAiError (kind/status/code/requestId) — ไม่ log message ดิบ ไม่ log prompt/รูป
++ * · model มาจาก env ผ่าน resolveModel() เท่านั้น — client ฝั่งเบราว์เซอร์เลือก model ไม่ได้
++ */
++import OpenAI from "openai";
++import type {
++  FunctionTool,
++  ResponseCreateParamsNonStreaming,
++  ResponseInput,
++  ToolChoiceFunction,
++} from "openai/resources/responses/responses";
++import {
++  AI_MAX_RETRIES,
++  AI_TASK_LIMITS,
++  aiError,
++  classifyAiError,
++  resolveApiKey,
++  resolveModel,
++  resolveReasoningEffort,
++  type AiTask,
++  type ClassifiedAiError,
++} from "@/lib/ai/openai-config";
++
++/** รูปร่างขั้นต่ำของ response ที่ใช้ — ทำให้ inject fake ใน test ได้ */
++export type AiResponseLike = {
++  status?: string | null;
++  output_text?: string | null;
++  output?: Array<{
++    type: string;
++    name?: string;
++    arguments?: string;
++    content?: Array<{ type: string; text?: string }>;
++  }>;
++};
++
++export type AiResponsesApi = {
++  create(
++    body: ResponseCreateParamsNonStreaming,
++    options: { timeout: number; maxRetries: number },
++  ): Promise<AiResponseLike>;
++};
++
++let cachedKey: string | null = null;
++let cachedApi: AiResponsesApi | null = null;
++let testApi: AiResponsesApi | null = null;
++
++/** test-only: แทนที่ Responses API ด้วย fake (ไม่มี network) · ส่ง null เพื่อคืนค่าเดิม */
++export function __setAiResponsesApiForTests(api: AiResponsesApi | null): void {
++  testApi = api;
++}
++
++function getResponsesApi(apiKey: string): AiResponsesApi {
++  if (testApi) return testApi;
++  if (cachedApi && cachedKey === apiKey) return cachedApi;
++  const client = new OpenAI({ apiKey, maxRetries: AI_MAX_RETRIES });
++  cachedKey = apiKey;
++  cachedApi = {
++    create: (body, options) => client.responses.create(body, options) as Promise<AiResponseLike>,
++  };
++  return cachedApi;
++}
++
++/** แปลง JSON schema เป็น function tool ของ Responses API (strict:false = พฤติกรรมเดียวกับ Chat Completions เดิม) */
++export function functionTool(
++  name: string,
++  description: string,
++  parameters: Record<string, unknown>,
++): FunctionTool {
++  return { type: "function", name, description, parameters, strict: false };
++}
++
++export type AiFunctionCall = { name: string; args: Record<string, unknown> };
++
++export type AiCallResult =
++  | { ok: true; model: string; functionCall: AiFunctionCall | null; text: string | null }
++  | { ok: false; error: ClassifiedAiError };
++
++export type AiCallRequest = {
++  instructions?: string;
++  input: string | ResponseInput;
++  tools?: FunctionTool[];
++  toolChoice?: "auto" | "required" | ToolChoiceFunction;
++};
++
++function parseArgs(json: string | undefined): Record<string, unknown> {
++  if (!json) return {};
++  try {
++    const parsed: unknown = JSON.parse(json);
++    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
++      ? (parsed as Record<string, unknown>)
++      : {};
++  } catch {
++    return {};
++  }
++}
++
++function extractFunctionCall(res: AiResponseLike): AiFunctionCall | null {
++  const item = res.output?.find((o) => o.type === "function_call" && typeof o.name === "string");
++  if (!item || !item.name) return null;
++  return { name: item.name, args: parseArgs(item.arguments) };
++}
++
++function extractText(res: AiResponseLike): string | null {
++  if (typeof res.output_text === "string" && res.output_text.trim() !== "") {
++    return res.output_text.trim();
++  }
++  const parts: string[] = [];
++  for (const item of res.output ?? []) {
++    if (item.type !== "message") continue;
++    for (const c of item.content ?? []) {
++      if (c.type === "output_text" && typeof c.text === "string") parts.push(c.text);
++    }
++  }
++  const joined = parts.join("").trim();
++  return joined === "" ? null : joined;
++}
++
++let warnedNotConfigured = false;
++
++function logFailure(task: AiTask, model: string | null, error: ClassifiedAiError): void {
++  if (error.kind === "not_configured") {
++    if (warnedNotConfigured) return;
++    warnedNotConfigured = true;
++  }
++  // เฉพาะ metadata — ห้ามใส่ err.message, prompt, รูป หรือ key
++  console.error(
++    "[ai] openai request failed",
++    JSON.stringify({ task, model, kind: error.kind, status: error.status, code: error.code, requestId: error.requestId }),
++  );
++}
++
++export async function callOpenAI(task: AiTask, req: AiCallRequest): Promise<AiCallResult> {
++  if (process.env.RIZQ_FREE_PREVIEW === "1") {
++    return { ok: false, error: aiError("not_configured") };
++  }
++  const apiKey = resolveApiKey();
++  const model = resolveModel(task);
++  if (!apiKey || !model) {
++    const error = aiError("not_configured");
++    logFailure(task, model, error);
++    return { ok: false, error };
++  }
++
++  const limits = AI_TASK_LIMITS[task];
++  const effort = resolveReasoningEffort();
++
++  const body: ResponseCreateParamsNonStreaming = {
++    model,
++    input: req.input,
++    store: false,
++    max_output_tokens: limits.maxOutputTokens,
++    ...(req.instructions ? { instructions: req.instructions } : {}),
++    ...(req.tools && req.tools.length > 0
++      ? { tools: req.tools, tool_choice: req.toolChoice ?? "auto" }
++      : {}),
++    ...(effort ? { reasoning: { effort } } : {}),
++  };
++
++  try {
++    const res = await getResponsesApi(apiKey).create(body, {
++      timeout: limits.timeoutMs,
++      maxRetries: AI_MAX_RETRIES,
++    });
++    const functionCall = extractFunctionCall(res);
++    const text = extractText(res);
++    if (!functionCall && !text && res.status === "incomplete") {
++      const error = aiError("incomplete");
++      logFailure(task, model, error);
++      return { ok: false, error };
++    }
++    return { ok: true, model, functionCall, text };
++  } catch (err) {
++    const error = classifyAiError(err);
++    logFailure(task, model, error);
++    return { ok: false, error };
++  }
++}
+diff --git a/lib/ai/openai-config.ts b/lib/ai/openai-config.ts
+new file mode 100644
+index 0000000..30ffec6
+--- /dev/null
++++ b/lib/ai/openai-config.ts
+@@ -0,0 +1,160 @@
++/**
++ * OpenAI configuration — จุดเดียวที่กำหนด model / limits / การจัดประเภท error
++ *
++ * · pure module (ไม่มี "server-only", ไม่สร้าง client) เพื่อให้ unit test ด้วย tsx ได้
++ * · อ่าน env ฝั่ง server เท่านั้น — ห้ามมี NEXT_PUBLIC_* และห้ามคืนค่า key ออกไปที่ไหน
++ * · model ID มาจาก env เท่านั้น (ไม่มี hard-coded fallback) → ไม่ได้ตั้ง = AI ปิดแบบปลอดภัย
++ *
++ * Env (ดู docs/ai/openai-setup.md):
++ *   OPENAI_API_KEY           server-only secret
++ *   OPENAI_MODEL             model หลัก (งานวิเคราะห์ / primary tier)
++ *   OPENAI_MODEL_ROUTINE     ไม่บังคับ — งาน routine (parse แชท, อ่านสลิป/ใบเสร็จ) · ไม่ตั้ง = ใช้ OPENAI_MODEL
++ *   OPENAI_REASONING_EFFORT  ไม่บังคับ — ค่าเริ่มต้น "low" · "off" = ไม่ส่งพารามิเตอร์ reasoning
++ */
++import {
++  APIConnectionError,
++  APIConnectionTimeoutError,
++  APIError,
++  APIUserAbortError,
++} from "openai";
++
++export type AiTask = "chat_parse" | "slip_scan" | "receipt_scan" | "analysis";
++export type AiTier = "routine" | "primary";
++
++/** งานปัจจุบันทั้งหมดเป็นงานดึงข้อมูลแบบ routine · "analysis" สำรองไว้สำหรับฟีเจอร์อธิบายผลในอนาคต */
++export const AI_TASK_TIER: Record<AiTask, AiTier> = {
++  chat_parse: "routine",
++  slip_scan: "routine",
++  receipt_scan: "routine",
++  analysis: "primary",
++};
++
++export type AiTaskLimits = {
++  /** timeout ต่อ 1 attempt (ms) */
++  timeoutMs: number;
++  /** เพดาน output รวม reasoning tokens (Responses API `max_output_tokens`) */
++  maxOutputTokens: number;
++};
++
++/**
++ * เพดานต่องาน — ต่ำกว่าเพดานของ model มาก (GPT-6 family: 128K output) โดยตั้งใจ
++ * เพื่อคุมค่าใช้จ่ายและเวลา serverless · ปรับที่นี่ที่เดียว
++ */
++export const AI_TASK_LIMITS: Record<AiTask, AiTaskLimits> = {
++  chat_parse: { timeoutMs: 20_000, maxOutputTokens: 2_000 },
++  slip_scan: { timeoutMs: 45_000, maxOutputTokens: 2_000 },
++  receipt_scan: { timeoutMs: 60_000, maxOutputTokens: 4_000 },
++  analysis: { timeoutMs: 60_000, maxOutputTokens: 4_000 },
++};
++
++/** retry ซ้ำได้สูงสุด 1 ครั้ง (SDK retry เฉพาะ error ที่ retry ได้ เช่น 429 ชั่วคราว / 5xx / timeout) */
++export const AI_MAX_RETRIES = 1;
++
++type Env = Record<string, string | undefined>;
++
++const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,99}$/;
++
++export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
++export type AiReasoningEffort = (typeof REASONING_EFFORTS)[number];
++const DEFAULT_REASONING_EFFORT: AiReasoningEffort = "low";
++
++function clean(value: string | undefined): string | null {
++  const trimmed = value?.trim();
++  return trimmed ? trimmed : null;
++}
++
++export function isValidModelId(id: string): boolean {
++  return MODEL_ID_PATTERN.test(id);
++}
++
++/** คืน model สำหรับงานนั้น หรือ null ถ้ายังไม่ได้ตั้งค่า/รูปแบบผิด (fail-closed) */
++export function resolveModel(task: AiTask, env: Env = process.env): string | null {
++  const primary = clean(env.OPENAI_MODEL);
++  const routine = clean(env.OPENAI_MODEL_ROUTINE);
++  const chosen = AI_TASK_TIER[task] === "routine" ? (routine ?? primary) : primary;
++  if (!chosen || !isValidModelId(chosen)) return null;
++  return chosen;
++}
++
++export function resolveApiKey(env: Env = process.env): string | null {
++  return clean(env.OPENAI_API_KEY);
++}
++
++/** null = ไม่ส่งพารามิเตอร์ reasoning (OPENAI_REASONING_EFFORT=off) · ค่าผิดรูปแบบ → ค่าเริ่มต้น */
++export function resolveReasoningEffort(env: Env = process.env): AiReasoningEffort | null {
++  const raw = clean(env.OPENAI_REASONING_EFFORT)?.toLowerCase();
++  if (!raw) return DEFAULT_REASONING_EFFORT;
++  if (raw === "off") return null;
++  return (REASONING_EFFORTS as readonly string[]).includes(raw)
++    ? (raw as AiReasoningEffort)
++    : DEFAULT_REASONING_EFFORT;
++}
++
++/** สรุปการตั้งค่าแบบปลอดภัย (ไม่มีค่า key) — ใช้ใน smoke test / diagnostics */
++export function describeAiConfig(env: Env = process.env): {
++  apiKeyConfigured: boolean;
++  primaryModel: string | null;
++  routineModel: string | null;
++  reasoningEffort: AiReasoningEffort | "off";
++} {
++  return {
++    apiKeyConfigured: resolveApiKey(env) !== null,
++    primaryModel: resolveModel("analysis", env),
++    routineModel: resolveModel("chat_parse", env),
++    reasoningEffort: resolveReasoningEffort(env) ?? "off",
++  };
++}
++
++// ── Error classification ─────────────────────────────────────────────
++
++export type AiErrorKind =
++  | "not_configured"
++  | "auth"
++  | "forbidden"
++  | "model_unavailable"
++  | "insufficient_quota"
++  | "rate_limited"
++  | "timeout"
++  | "connection"
++  | "bad_request"
++  | "upstream"
++  | "incomplete"
++  | "unknown";
++
++/** ข้อมูล error ที่ log/คืนได้อย่างปลอดภัย — ไม่มี message ดิบ (อาจมีเศษ key หรือเนื้อหาผู้ใช้) */
++export type ClassifiedAiError = {
++  kind: AiErrorKind;
++  status: number | null;
++  code: string | null;
++  requestId: string | null;
++};
++
++export function aiError(kind: AiErrorKind): ClassifiedAiError {
++  return { kind, status: null, code: null, requestId: null };
++}
++
++export function classifyAiError(err: unknown): ClassifiedAiError {
++  if (err instanceof APIConnectionTimeoutError || err instanceof APIUserAbortError) {
++    return aiError("timeout");
++  }
++  if (err instanceof APIConnectionError) return aiError("connection");
++
++  if (err instanceof APIError) {
++    const status = typeof err.status === "number" ? err.status : null;
++    const code = typeof err.code === "string" ? err.code : null;
++    const requestId = typeof err.requestID === "string" ? err.requestID : null;
++    const base = { status, code, requestId };
++
++    if (status === 401) return { kind: "auth", ...base };
++    if (status === 403) return { kind: "forbidden", ...base };
++    if (status === 404 || code === "model_not_found") return { kind: "model_unavailable", ...base };
++    if (status === 429) {
++      return { kind: code === "insufficient_quota" ? "insufficient_quota" : "rate_limited", ...base };
++    }
++    if (status === 400 || status === 422) return { kind: "bad_request", ...base };
++    if (status !== null && status >= 500) return { kind: "upstream", ...base };
++    return { kind: "unknown", ...base };
++  }
++
++  return aiError("unknown");
++}
+diff --git a/lib/ai/route-responses.ts b/lib/ai/route-responses.ts
+new file mode 100644
+index 0000000..60a8ab2
+--- /dev/null
++++ b/lib/ai/route-responses.ts
+@@ -0,0 +1,17 @@
++import { NextResponse } from "next/server";
++import { AI_RATE_LIMIT_MESSAGE, type AiInputViolation } from "@/lib/ai/input-limits";
++
++/** รูปแบบ error เดียวกับ route แชทเดิม `{ error: { code, message } }` — ChatView แสดง message */
++export function aiInputErrorResponse(violation: AiInputViolation) {
++  return NextResponse.json(
++    { error: { code: violation.code, message: violation.message } },
++    { status: violation.status },
++  );
++}
++
++export function aiRateLimitedResponse(retryAfterSeconds: number) {
++  return NextResponse.json(
++    { error: { code: "rate_limited", message: AI_RATE_LIMIT_MESSAGE } },
++    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
++  );
++}
+diff --git a/lib/booth-ai-chat.ts b/lib/booth-ai-chat.ts
+index 18201b4..c318608 100644
+--- a/lib/booth-ai-chat.ts
++++ b/lib/booth-ai-chat.ts
+@@ -1,7 +1,7 @@
+ import "server-only";
+ 
+-import OpenAI from "openai";
+-import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
++import type { FunctionTool } from "openai/resources/responses/responses";
++import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
+ import { fixThaiYear, periodRange, THAI_BE_DATE_PROMPT, today } from "@/lib/date";
+ import { query } from "@/lib/db";
+ import { computeProfit } from "@/lib/money";
+@@ -16,7 +16,7 @@ import {
+   INCOME_CATEGORIES,
+ } from "@/lib/expense-categories";
+ 
+-export const CHAT_PARSE_MODEL = "gpt-4.1-mini";
++// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
+ 
+ export type ParsedBoothEntry = {
+   kind: "income" | "expense" | null;
+@@ -54,64 +54,36 @@ export function buildBoothRizqSystemPrompt(todayDate: string, boothName: string)
+   );
+ }
+ 
+-function getClient(): OpenAI | null {
+-  const apiKey = process.env.OPENAI_API_KEY;
+-  if (!apiKey) return null;
+-  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
+-}
+-
+ function isValidDateString(value: unknown): value is string {
+   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+ }
+ 
+-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
+-  try {
+-    return JSON.parse(argumentsJson) as Record<string, unknown>;
+-  } catch {
+-    return {};
+-  }
+-}
+-
+-function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
++function buildTools(): FunctionTool[] {
+   return [
+-    {
+-      type: "function",
+-      function: {
+-        name: "record_booth_entry",
+-        description: "จดรายรับหรือรายจ่ายของบูธ",
+-        parameters: {
+-          type: "object",
+-          properties: {
+-            kind: { type: "string", enum: ["income", "expense"] },
+-            amount: { type: "number" },
+-            category: { type: "string" },
+-            payment_method: { type: "string", enum: ["cash", "transfer"] },
+-            note: { type: ["string", "null"] },
+-            entry_date: { type: ["string", "null"] },
+-            confidence: { type: "string", enum: ["low", "medium", "high"] },
+-            reply: { type: ["string", "null"] },
+-          },
+-          required: ["kind", "amount", "category", "confidence"],
+-          additionalProperties: false,
+-        },
++    functionTool("record_booth_entry", "จดรายรับหรือรายจ่ายของบูธ", {
++      type: "object",
++      properties: {
++        kind: { type: "string", enum: ["income", "expense"] },
++        amount: { type: "number" },
++        category: { type: "string" },
++        payment_method: { type: "string", enum: ["cash", "transfer"] },
++        note: { type: ["string", "null"] },
++        entry_date: { type: ["string", "null"] },
++        confidence: { type: "string", enum: ["low", "medium", "high"] },
++        reply: { type: ["string", "null"] },
+       },
+-    },
+-    {
+-      type: "function",
+-      function: {
+-        name: "get_booth_summary",
+-        description: "สรุปรายรับ-รายจ่าย-กำไรของบูธ และแบ่งกำไรหุ้นส่วน",
+-        parameters: {
+-          type: "object",
+-          properties: {
+-            period: { type: "string", enum: ["today", "event", "month"] },
+-            include_split: { type: "boolean" },
+-          },
+-          required: ["period"],
+-          additionalProperties: false,
+-        },
++      required: ["kind", "amount", "category", "confidence"],
++      additionalProperties: false,
++    }),
++    functionTool("get_booth_summary", "สรุปรายรับ-รายจ่าย-กำไรของบูธ และแบ่งกำไรหุ้นส่วน", {
++      type: "object",
++      properties: {
++        period: { type: "string", enum: ["today", "event", "month"] },
++        include_split: { type: "boolean" },
+       },
+-    },
++      required: ["period"],
++      additionalProperties: false,
++    }),
+   ];
+ }
+ 
+@@ -153,8 +125,9 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedBoothEntry {
+   };
+ }
+ 
+-function buildPrompt(todayDate: string): string {
++function buildPrompt(text: string, todayDate: string): string {
+   return (
++    `ผู้ใช้พิมพ์: "${text}"\n` +
+     `วันนี้คือ ${todayDate}\n` +
+     "- บันทึกรายการ → record_booth_entry\n" +
+     "- ถามสรุป กำไร แบ่งกำไร → get_booth_summary (include_split=true เมื่อถามแบ่งกำไร)\n" +
+@@ -244,75 +217,54 @@ export async function parseBoothUserMessage(
+   boothId: string,
+   text: string,
+   todayDate: string,
+-  recentQuestions: readonly string[] = [],
+ ): Promise<BoothRizqAction> {
+   const booth = await getBooth(userId, boothId);
+   if (!booth) {
+     return { type: "error", reply: "ไม่พบข้อมูลบูธ" };
+   }
+ 
+-  const periodFollowUp = getRizqFollowUpPeriod(text);
+-  if (periodFollowUp === "unsupported" || periodFollowUp === "last_7" || periodFollowUp === "last_30") {
+-    return { type: "reply", reply: RIZQ_UNSUPPORTED_PERIOD };
+-  }
+-  if (periodFollowUp && recentQuestions.length === 0) {
+-    return { type: "reply", reply: RIZQ_CLARIFY_METRIC };
+-  }
+-  const client = getClient();
+-  if (!client) {
+-    return { type: "error", reply: "Rizq ยังไม่พร้อม" };
+-  }
+-
+-  try {
+-    const tools = buildTools(todayDate);
+-    const completion = await client.chat.completions.create({
+-      model: CHAT_PARSE_MODEL,
+-      tools: periodFollowUp
+-        ? tools.filter((tool) => tool.type === "function" && tool.function.name === "get_booth_summary")
+-        : tools,
+-      tool_choice: "auto",
+-      messages: [
+-        { role: "system", content: `${buildBoothRizqSystemPrompt(todayDate, booth.name)}\n${buildPrompt(todayDate)}\n${RIZQ_HISTORY_PROMPT}` },
+-        ...recentQuestions.map((content) => ({ role: "user" as const, content })),
+-        { role: "user", content: text },
+-      ],
+-    });
++  const result = await callOpenAI("chat_parse", {
++    instructions: buildBoothRizqSystemPrompt(todayDate, booth.name),
++    input: buildPrompt(text, todayDate),
++    tools: buildTools(),
++    toolChoice: "auto",
++  });
+ 
+-    const message = completion.choices[0]?.message;
+-    const toolCalls = message?.tool_calls;
+-
+-    if (toolCalls && toolCalls.length > 0) {
+-      const call = toolCalls[0];
+-      if (call.type === "function") {
+-        const out = parseToolArgs(call.function.arguments);
++  if (!result.ok) {
++    return {
++      type: "error",
++      reply:
++        result.error.kind === "not_configured"
++          ? "Rizq ยังไม่พร้อม"
++          : "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง",
++    };
++  }
+ 
+-        if (call.function.name === "get_booth_summary") {
+-          const requestedPeriod = periodFollowUp === "all" ? "event" : periodFollowUp;
+-          const period = requestedPeriod ?? (typeof out.period === "string" ? out.period : "event");
+-          const includeSplit = out.include_split === true;
+-          return { type: "query", period, includeSplit };
+-        }
++  const call = result.functionCall;
++  if (call) {
++    const out = call.args;
+ 
+-        if (!periodFollowUp && call.function.name === "record_booth_entry") {
+-          const entry = parseRecordArgs(out);
+-          if (entry.reply) {
+-            return { type: "reply", reply: entry.reply };
+-          }
+-          return { type: "record", entry };
+-        }
+-      }
++    if (call.name === "get_booth_summary") {
++      const period = typeof out.period === "string" ? out.period : "event";
++      const includeSplit = out.include_split === true;
++      return { type: "query", period, includeSplit };
+     }
+ 
+-    const replyText = message?.content?.trim();
+-    if (replyText) {
+-      return { type: "reply", reply: replyText };
++    if (call.name === "record_booth_entry") {
++      const entry = parseRecordArgs(out);
++      if (entry.reply) {
++        return { type: "reply", reply: entry.reply };
++      }
++      return { type: "record", entry };
+     }
++  }
+ 
+-    return {
+-      type: "reply",
+-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ขายได้ 5000'",
+-    };
+-  } catch {
+-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
++  if (result.text) {
++    return { type: "reply", reply: result.text };
+   }
++
++  return {
++    type: "reply",
++    reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ขายได้ 5000'",
++  };
+ }
+diff --git a/lib/booth-chat-scan.ts b/lib/booth-chat-scan.ts
+index c2763fc..3cfa430 100644
+--- a/lib/booth-chat-scan.ts
++++ b/lib/booth-chat-scan.ts
+@@ -1,8 +1,8 @@
+ import "server-only";
+ 
+-import type { NoAiResult } from "@/lib/consume-ai-request";
+ import { NextResponse } from "next/server";
+ import { scanReceipt, scanSlip } from "@/lib/ai-slip";
++import { AI_SCAN_UNAVAILABLE_MESSAGE } from "@/lib/ai/input-limits";
+ import { buildReceiptCardData } from "@/lib/chat-queries";
+ import {
+   boothCategoryLabelOf,
+@@ -34,7 +34,6 @@ export async function handleBoothChatImage(
+   userId: string,
+   boothId: string,
+   input: BoothChatScanInput,
+-  noResult: NoAiResult,
+ ): Promise<NextResponse> {
+   const { imageBase64, mediaType, kind, slipType, thumbnail, caption } = input;
+ 
+@@ -62,7 +61,7 @@ export async function handleBoothChatImage(
+   if (!booth) {
+     const aiMsg = await insertBoothChatMessage(userId, boothId, {
+       role: "assistant",
+-      content: noResult(BOOTH_ENTRY_REASON_MESSAGES.booth_not_found),
++      content: BOOTH_ENTRY_REASON_MESSAGES.booth_not_found,
+     });
+     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+   }
+@@ -75,6 +74,14 @@ export async function handleBoothChatImage(
+       scanCaption,
+     );
+ 
++    if (receiptResult.unavailable) {
++      const aiMsg = await insertBoothChatMessage(userId, boothId, {
++        role: "assistant",
++        content: AI_SCAN_UNAVAILABLE_MESSAGE,
++      });
++      return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
++    }
++
+     if (receiptResult.items.length >= 2) {
+       const entryDate = resolveBoothEntryDate(booth, receiptResult.entryDate ?? undefined);
+       const cardData = buildReceiptCardData(receiptResult, entryDate);
+@@ -96,10 +103,10 @@ export async function handleBoothChatImage(
+     scanCaption,
+   );
+ 
+-  if (result.amount == null || result.amount <= 0 || result.confidence === "low") {
++  if (result.unavailable || result.amount == null || result.confidence === "low") {
+     const aiMsg = await insertBoothChatMessage(userId, boothId, {
+       role: "assistant",
+-      content: noResult(UNCLEAR_SLIP_MESSAGE),
++      content: result.unavailable ? AI_SCAN_UNAVAILABLE_MESSAGE : UNCLEAR_SLIP_MESSAGE,
+     });
+     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+   }
+@@ -120,7 +127,7 @@ export async function handleBoothChatImage(
+     if (!created.ok) {
+       const aiMsg = await insertBoothChatMessage(userId, boothId, {
+         role: "assistant",
+-        content: noResult(BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง"),
++        content: BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง",
+       });
+       return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+     }
+@@ -156,7 +163,7 @@ export async function handleBoothChatImage(
+   if (!created.ok) {
+     const aiMsg = await insertBoothChatMessage(userId, boothId, {
+       role: "assistant",
+-      content: noResult(BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง"),
++      content: BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง",
+     });
+     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+   }
+diff --git a/lib/free-preview-reply.ts b/lib/free-preview-reply.ts
+new file mode 100644
+index 0000000..96ec9b7
+--- /dev/null
++++ b/lib/free-preview-reply.ts
+@@ -0,0 +1,18 @@
++import { periodRange } from "@/lib/date";
++import { formatMoney } from "@/lib/format";
++import { periodIncomeByCashTransfer } from "@/lib/queries";
++import { formatFinancialAnswer, getFinancialContext } from "@/lib/rizq-summary";
++
++/** Deterministic, read-only answers for a preview with no model budget. */
++export async function freePreviewReply(userId: string, question: string) {
++  const text = question.trim().replace(/[?？]+$/, "").trim();
++  if (/^(วันนี้รับเงินเท่าไร|วันนี้รับเงินเท่าไหร่|เงินสดกับเงินโอนวันนี้|สรุปเงินสดและเงินโอนวันนี้)$/.test(text)) {
++    const { start, end } = periodRange("today");
++    const totals = await periodIncomeByCashTransfer(userId, start, end);
++    return `เงินเข้าวันนี้จากรายการที่บันทึก\nเงินสด ฿${formatMoney(totals.cashIncome)}\nเงินโอน ฿${formatMoney(totals.transferIncome)}`;
++  }
++  if (/^(food\s*cost|ฟู้ดคอสต์|ต้นทุนอาหาร)(เดือนนี้)?(เท่าไร|เท่าไหร่)?$/i.test(text.replace(/\s/g, ""))) {
++    return formatFinancialAnswer(await getFinancialContext(userId, "month", "food_cost"), "month");
++  }
++  return "Rizq รุ่นทดลองฟรีอ่านยอดจากสมุดร้านได้ ลองพิมพ์ “เงินสดกับเงินโอนวันนี้” หรือ “Food Cost เดือนนี้” หากต้องการจดรายการ ให้กดปุ่ม ＋";
++}
+diff --git a/lib/personal-ai-chat.ts b/lib/personal-ai-chat.ts
+index a1b9eef..25bc7fe 100644
+--- a/lib/personal-ai-chat.ts
++++ b/lib/personal-ai-chat.ts
+@@ -1,6 +1,7 @@
+ import "server-only";
+ 
+-import OpenAI from "openai";
++import type { FunctionTool } from "openai/resources/responses/responses";
++import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
+ import { fixThaiYear, periodRange, THAI_BE_DATE_PROMPT, today } from "@/lib/date";
+ import { personalPeriodSummary } from "@/lib/personal-queries";
+ import {
+@@ -12,7 +13,7 @@ import {
+   type PersonalIncomeKey,
+ } from "@/lib/personal-categories";
+ 
+-export const CHAT_PARSE_MODEL = "gpt-4.1-mini";
++// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
+ 
+ export type ParsedPersonalEntry = {
+   kind: "income" | "expense" | null;
+@@ -55,92 +56,71 @@ export function buildPersonalRizqSystemPrompt(todayDate: string): string {
+   );
+ }
+ 
+-function getClient(): OpenAI | null {
+-  const apiKey = process.env.OPENAI_API_KEY;
+-  if (!apiKey) return null;
+-  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
+-}
+-
+ function isValidDateString(value: unknown): value is string {
+   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+ }
+ 
+-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
+-  try {
+-    return JSON.parse(argumentsJson) as Record<string, unknown>;
+-  } catch {
+-    return {};
+-  }
+-}
+-
+-function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
++function buildTools(todayDate: string): FunctionTool[] {
+   return [
+-    {
+-      type: "function",
+-      function: {
+-        name: "record_personal_entry",
+-        description: "จดรายรับหรือรายจ่ายส่วนตัว",
+-        parameters: {
+-          type: "object",
+-          properties: {
+-            kind: {
+-              type: "string",
+-              enum: ["income", "expense"],
+-              description: "income=รายรับ, expense=รายจ่าย",
+-            },
+-            amount: {
+-              type: "number",
+-              description: "จำนวนเงินตัวเลขล้วน",
+-            },
+-            category: {
+-              type: "string",
+-              description:
+-                `ถ้า income เลือก key จาก: ${incomeList}\n` +
+-                `ถ้า expense เลือก key จาก: ${expenseList}\n` +
+-                "ห้ามใช้ savings_deposit หรือ savings_withdrawal",
+-            },
+-            note: {
+-              type: ["string", "null"],
+-              description: "รายละเอียดสั้นๆ",
+-            },
+-            entry_date: {
+-              type: ["string", "null"],
+-              description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
+-            },
+-            confidence: {
+-              type: "string",
+-              enum: ["low", "medium", "high"],
+-            },
+-            reply: {
+-              type: ["string", "null"],
+-              description:
+-                "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
+-            },
++    functionTool(
++      "record_personal_entry",
++      "จดรายรับหรือรายจ่ายส่วนตัว",
++      {
++        type: "object",
++        properties: {
++          kind: {
++            type: "string",
++            enum: ["income", "expense"],
++            description: "income=รายรับ, expense=รายจ่าย",
++          },
++          amount: {
++            type: "number",
++            description: "จำนวนเงินตัวเลขล้วน",
++          },
++          category: {
++            type: "string",
++            description:
++              `ถ้า income เลือก key จาก: ${incomeList}\n` +
++              `ถ้า expense เลือก key จาก: ${expenseList}\n` +
++              "ห้ามใช้ savings_deposit หรือ savings_withdrawal",
++          },
++          note: {
++            type: ["string", "null"],
++            description: "รายละเอียดสั้นๆ",
++          },
++          entry_date: {
++            type: ["string", "null"],
++            description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
++          },
++          confidence: {
++            type: "string",
++            enum: ["low", "medium", "high"],
++          },
++          reply: {
++            type: ["string", "null"],
++            description:
++              "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
+           },
+-          required: ["kind", "amount", "category", "confidence"],
+-          additionalProperties: false,
+         },
++        required: ["kind", "amount", "category", "confidence"],
++        additionalProperties: false,
+       },
+-    },
+-    {
+-      type: "function",
+-      function: {
+-        name: "get_personal_summary",
+-        description:
+-          "ดึงสรุปรายรับ-รายจ่ายส่วนตัวเมื่อผู้ใช้ถามเกี่ยวกับการใช้จ่าย เงินเหลือ หรืองบประมาณ",
+-        parameters: {
+-          type: "object",
+-          properties: {
+-            period: {
+-              type: "string",
+-              enum: ["today", "month", "last_7", "last_30", "all"],
+-            },
++    ),
++    functionTool(
++      "get_personal_summary",
++      "ดึงสรุปรายรับ-รายจ่ายส่วนตัวเมื่อผู้ใช้ถามเกี่ยวกับการใช้จ่าย เงินเหลือ หรืองบประมาณ",
++      {
++        type: "object",
++        properties: {
++          period: {
++            type: "string",
++            enum: ["today", "month", "last_7", "last_30", "all"],
+           },
+-          required: ["period"],
+-          additionalProperties: false,
+         },
++        required: ["period"],
++        additionalProperties: false,
+       },
+-    },
++    ),
+   ];
+ }
+ 
+@@ -255,57 +235,49 @@ export async function parsePersonalUserMessage(
+   text: string,
+   todayDate: string,
+ ): Promise<PersonalRizqAction> {
+-  const client = getClient();
+-  if (!client) {
+-    return { type: "error", reply: "Rizq ยังไม่พร้อม" };
+-  }
+-
+-  try {
+-    const completion = await client.chat.completions.create({
+-      model: CHAT_PARSE_MODEL,
+-      tools: buildTools(todayDate),
+-      tool_choice: "auto",
+-      messages: [
+-        { role: "system", content: buildPersonalRizqSystemPrompt(todayDate) },
+-        { role: "user", content: buildPrompt(text, todayDate) },
+-      ],
+-    });
++  const result = await callOpenAI("chat_parse", {
++    instructions: buildPersonalRizqSystemPrompt(todayDate),
++    input: buildPrompt(text, todayDate),
++    tools: buildTools(todayDate),
++    toolChoice: "auto",
++  });
+ 
+-    const message = completion.choices[0]?.message;
+-    const toolCalls = message?.tool_calls;
+-
+-    if (toolCalls && toolCalls.length > 0) {
+-      const call = toolCalls[0];
+-      if (call.type === "function") {
+-        const out = parseToolArgs(call.function.arguments);
++  if (!result.ok) {
++    return {
++      type: "error",
++      reply:
++        result.error.kind === "not_configured"
++          ? "Rizq ยังไม่พร้อม"
++          : "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง",
++    };
++  }
+ 
+-        if (call.function.name === "get_personal_summary") {
+-          const period = typeof out.period === "string" ? out.period : "month";
+-          return { type: "query", period };
+-        }
++  const call = result.functionCall;
++  if (call) {
++    const out = call.args;
+ 
+-        if (call.function.name === "record_personal_entry") {
+-          const entry = parseRecordArgs(out);
+-          if (entry.reply) {
+-            return { type: "reply", reply: entry.reply };
+-          }
+-          return { type: "record", entry };
+-        }
+-      }
++    if (call.name === "get_personal_summary") {
++      const period = typeof out.period === "string" ? out.period : "month";
++      return { type: "query", period };
+     }
+ 
+-    const replyText = message?.content?.trim();
+-    if (replyText) {
+-      return { type: "reply", reply: replyText };
++    if (call.name === "record_personal_entry") {
++      const entry = parseRecordArgs(out);
++      if (entry.reply) {
++        return { type: "reply", reply: entry.reply };
++      }
++      return { type: "record", entry };
+     }
++  }
+ 
+-    return {
+-      type: "reply",
+-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ค่าอาหาร 150'",
+-    };
+-  } catch {
+-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
++  if (result.text) {
++    return { type: "reply", reply: result.text };
+   }
++
++  return {
++    type: "reply",
++    reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ค่าอาหาร 150'",
++  };
+ }
+ 
+ export type { PersonalExpenseKey, PersonalIncomeKey };
+diff --git a/lib/personal-chat-scan.ts b/lib/personal-chat-scan.ts
+index cfee0ed..ccb18ca 100644
+--- a/lib/personal-chat-scan.ts
++++ b/lib/personal-chat-scan.ts
+@@ -1,8 +1,8 @@
+ import "server-only";
+ 
+-import type { NoAiResult } from "@/lib/consume-ai-request";
+ import { NextResponse } from "next/server";
+ import { scanReceipt, scanSlip } from "@/lib/ai-slip";
++import { AI_SCAN_UNAVAILABLE_MESSAGE } from "@/lib/ai/input-limits";
+ import { today } from "@/lib/date";
+ import {
+   buildPersonalReceiptCardData,
+@@ -35,7 +35,6 @@ export type PersonalChatScanInput = {
+ export async function handlePersonalChatImage(
+   userId: string,
+   input: PersonalChatScanInput,
+-  noResult: NoAiResult,
+ ): Promise<NextResponse> {
+   const { imageBase64, mediaType, kind, slipType, thumbnail, caption } = input;
+ 
+@@ -68,6 +67,14 @@ export async function handlePersonalChatImage(
+       scanCaption,
+     );
+ 
++    if (receiptResult.unavailable) {
++      const aiMsg = await insertPersonalChatMessage(userId, {
++        role: "assistant",
++        content: AI_SCAN_UNAVAILABLE_MESSAGE,
++      });
++      return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
++    }
++
+     if (receiptResult.items.length >= 2) {
+       const cardData = buildPersonalReceiptCardData(receiptResult, today());
+       const aiMsg = await insertPersonalChatMessage(userId, {
+@@ -88,10 +95,10 @@ export async function handlePersonalChatImage(
+     scanCaption,
+   );
+ 
+-  if (result.amount == null || result.amount <= 0 || result.confidence === "low") {
++  if (result.unavailable || result.amount == null || result.confidence === "low") {
+     const aiMsg = await insertPersonalChatMessage(userId, {
+       role: "assistant",
+-      content: noResult(UNCLEAR_SLIP_MESSAGE),
++      content: result.unavailable ? AI_SCAN_UNAVAILABLE_MESSAGE : UNCLEAR_SLIP_MESSAGE,
+     });
+     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+   }
+diff --git a/lib/rizq-summary.ts b/lib/rizq-summary.ts
+index a387240..2f2a2ed 100644
+--- a/lib/rizq-summary.ts
++++ b/lib/rizq-summary.ts
+@@ -6,18 +6,16 @@ import {
+   incomeCategoryLabel,
+ } from "@/lib/expense-categories";
+ import { formatMoney } from "@/lib/format";
+-import { sumDecimals } from "@/lib/money";
+ import {
+-  allTimeIncomeByCashTransfer,
+   allTimeSummary,
+   categoryBreakdown,
+   dailySummary,
+   monthToDateSummary,
+-  periodIncomeByCashTransfer,
+   periodSummary,
++  shopSummaryBetween,
+ } from "@/lib/queries";
+ import { computeShopOnHand, type ShopOnHand } from "@/lib/shop-on-hand";
+-import type { CategoryBreakdown, CategoryBreakdownItem, PeriodKey } from "@/types";
++import type { CategoryBreakdown, PeriodKey } from "@/types";
+ 
+ export type RizqSummaryPeriod =
+   | "today"
+@@ -26,7 +24,7 @@ export type RizqSummaryPeriod =
+   | "last_30"
+   | "all";
+ 
+-export type RizqSummaryMetric = "summary" | "on_hand" | "category" | "income_by_method";
++export type RizqSummaryMetric = "summary" | "on_hand" | "category";
+ 
+ export type RizqSummaryData = {
+   income: string;
+@@ -35,9 +33,9 @@ export type RizqSummaryData = {
+ };
+ 
+ export type RizqFinancialContext =
++  | { metric: "calendar_month"; answer: string }
+   | { metric: "summary"; data: RizqSummaryData }
+   | { metric: "on_hand"; data: ShopOnHand }
+-  | { metric: "income_by_method"; data: { cashIncome: string; transferIncome: string } }
+   | { metric: "category"; data: CategoryBreakdown; summary: RizqSummaryData };
+ 
+ const PERIOD_LABELS: Record<RizqSummaryPeriod, string> = {
+@@ -66,7 +64,7 @@ function normalizePeriod(period: string): RizqSummaryPeriod {
+ }
+ 
+ function normalizeMetric(metric: string): RizqSummaryMetric {
+-  if (metric === "on_hand" || metric === "category" || metric === "income_by_method") return metric;
++  if (metric === "on_hand" || metric === "category") return metric;
+   return "summary";
+ }
+ 
+@@ -140,8 +138,7 @@ function formatProfitLossBlock(data: RizqSummaryData): string {
+   ].join("\n");
+ }
+ 
+-function formatSummaryAnswer(data: RizqSummaryData, period: RizqSummaryPeriod): string {
+-  const periodLabel = PERIOD_LABELS[period];
++function formatSummaryAnswer(data: RizqSummaryData, periodLabel: string): string {
+   return `📊 สรุปการเงิน — ${periodLabel}\n\n${formatProfitLossBlock(data)}`;
+ }
+ 
+@@ -156,33 +153,28 @@ function formatOnHandAnswer(onHand: ShopOnHand): string {
+   ].join("\n");
+ }
+ 
+-function categoryLine(item: CategoryBreakdownItem, defaultLabel: (key: string) => string): string {
+-  const label = item.label ?? defaultLabel(item.category);
+-  const displayLabel = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(label) && !item.label
+-    ? "หมวดที่ไม่พบชื่อ"
+-    : label;
+-  return `- ${displayLabel.padEnd(CATEGORY_LABEL_WIDTH)} ${fmtBaht(item.amount)} (${item.count} รายการ)`;
++function categoryLine(label: string, amount: string, count: number): string {
++  return `- ${label.padEnd(CATEGORY_LABEL_WIDTH)} ${fmtBaht(amount)} (${count} รายการ)`;
+ }
+ 
+ function formatCategoryAnswer(
+   breakdown: CategoryBreakdown,
+-  period: RizqSummaryPeriod,
++  periodLabel: string,
+   summary: RizqSummaryData,
+ ): string {
+-  const periodLabel = PERIOD_LABELS[period];
+   const lines: string[] = [`📊 สรุปการเงิน — ${periodLabel}`, "", formatProfitLossBlock(summary)];
+ 
+   if (breakdown.expense.length > 0) {
+     lines.push("", "💸 รายจ่ายแยกหมวด");
+     for (const item of breakdown.expense) {
+-      lines.push(categoryLine(item, expenseCategoryLabel));
++      lines.push(categoryLine(item.label ?? expenseCategoryLabel(item.category), item.amount, item.count));
+     }
+   }
+ 
+   if (breakdown.income.length > 0) {
+     lines.push("", "💰 รายรับแยกหมวด");
+     for (const item of breakdown.income) {
+-      lines.push(categoryLine(item, incomeCategoryLabel));
++      lines.push(categoryLine(item.label ?? incomeCategoryLabel(item.category), item.amount, item.count));
+     }
+   }
+ 
+@@ -198,6 +190,34 @@ export async function getFinancialContext(
+   period: string,
+   metric: string,
+ ): Promise<RizqFinancialContext> {
++  if (metric === "food_cost" || metric === "business_advice") {
++    const namedMonth = /^[12]\d{3}-(0[1-9]|1[0-2])$/.test(period);
++    const { start, end } = namedMonth
++      ? { start: period + "-01", end: new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5)), 0)).toISOString().slice(0, 10) }
++      : resolveDateRange(normalizePeriod(period));
++    const breakdown = await categoryBreakdown(userId, start, end);
++    const label = start + " ถึง " + end;
++    if (metric === "food_cost") return { metric: "calendar_month", answer: foodCostAnswer(breakdown, label) };
++    const lines = [
++      ...breakdown.income.map(item => categoryLine(item.label ?? incomeCategoryLabel(item.category), item.amount, item.count)),
++      ...breakdown.expense.map(item => categoryLine(item.label ?? expenseCategoryLabel(item.category), item.amount, item.count)),
++    ];
++    return { metric: "calendar_month", answer: label + "\n" + (lines.join("\n") || "ยังไม่มีรายการในช่วงนี้") };
++  }
++  if (/^[12]\d{3}-(0[1-9]|1[0-2])$/.test(period)) {
++    const [year, month] = period.split("-").map(Number);
++    const start = period + "-01";
++    const end = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
++    const label = start + " ถึง " + end;
++    if (metric === "on_hand") return { metric: "calendar_month", answer: "ยังตรวจสอบเงินคงเหลือย้อนหลังช่วง " + label + " ไม่ได้" };
++    const data = await shopSummaryBetween(userId, start, end);
++    const count = data.incomeCount + data.expenseCount;
++    if (!count) return { metric: "calendar_month", answer: "ไม่พบรายการรายรับหรือรายจ่ายที่บันทึกไว้ช่วง " + label };
++    const summary = metric === "category"
++      ? formatCategoryAnswer(await categoryBreakdown(userId, start, end), label, data)
++      : formatSummaryAnswer(data, label);
++    return { metric: "calendar_month", answer: summary + "\nจำนวน " + count + " รายการ" };
++  }
+   const resolvedPeriod = normalizePeriod(period);
+   const resolvedMetric = normalizeMetric(metric);
+ 
+@@ -206,14 +226,6 @@ export async function getFinancialContext(
+     return { metric: "on_hand", data: onHand };
+   }
+ 
+-  if (resolvedMetric === "income_by_method") {
+-    if (resolvedPeriod === "all") {
+-      return { metric: "income_by_method", data: await allTimeIncomeByCashTransfer(userId) };
+-    }
+-    const { start, end } = resolveDateRange(resolvedPeriod);
+-    return { metric: "income_by_method", data: await periodIncomeByCashTransfer(userId, start, end) };
+-  }
+-
+   if (resolvedMetric === "category") {
+     const { start, end } = resolveDateRange(resolvedPeriod);
+     const [breakdown, summary] = await Promise.all([
+@@ -227,31 +239,38 @@ export async function getFinancialContext(
+   return { metric: "summary", data };
+ }
+ 
++export function foodCostAnswer(data: CategoryBreakdown, period: string): string {
++  const purchases = data.expense.filter(x => ["materials", "supplies"].includes(x.category));
++  const sales = data.income.filter(x => ["storefront", "online", "delivery"].includes(x.category));
++  const sum = (rows: typeof sales) => rows.reduce((n, r) => n + Math.round(Number(r.amount) * 100), 0) / 100;
++  const revenue = sum(sales);
++  const spend = sum(purchases);
++  const ratio = purchases.length && revenue > 0
++    ? "ยอดซื้อวัตถุดิบคิดเป็น " + (100 * spend / revenue).toFixed(2) + "% ของยอดขายที่บันทึก"
++    : "ข้อมูลยังไม่พอคำนวณสัดส่วนยอดซื้อวัตถุดิบต่อยอดขาย";
++  return [
++    ratio + " (" + period + ")",
++    purchases.length ? "ซื้อวัตถุดิบ " + fmtBaht(spend.toFixed(2)) : "ยังไม่พบรายการซื้อวัตถุดิบ",
++    "ยอดขายหน้าร้าน ออนไลน์ และเดลิเวอรี " + fmtBaht(revenue.toFixed(2)),
++    "ถ้ามียอดขายสินค้าที่ไม่ใช่อาหารรวมอยู่ ต้องแยกยอดขายอาหารก่อน",
++    "Food Cost จากการใช้จริงต้องใช้สต็อกต้นงวด + ยอดซื้อ − สต็อกปลายงวด เทียบยอดขายอาหารของช่วงเดียวกัน ร้านมีมูลค่าสต็อกต้นงวดและปลายงวดไหมครับ?",
++  ].join("\n");
++}
++
+ export function formatFinancialAnswer(
+   context: RizqFinancialContext,
+   period: string,
+ ): string {
++  if (context.metric === "calendar_month") return context.answer;
+   const resolvedPeriod = normalizePeriod(period);
+ 
+   if (context.metric === "on_hand") {
+     return formatOnHandAnswer(context.data);
+   }
+ 
+-  if (context.metric === "income_by_method") {
+-    const { cashIncome, transferIncome } = context.data;
+-    return [
+-      `รายรับตามรายการที่บันทึก — ${PERIOD_LABELS[resolvedPeriod]}`,
+-      "",
+-      moneyLine("เงินสดรับ", cashIncome),
+-      moneyLine("เงินโอนรับ", transferIncome),
+-      DIVIDER,
+-      moneyLine("รายรับรวม", sumDecimals(cashIncome, transferIncome)),
+-    ].join("\n");
+-  }
+-
+   if (context.metric === "category") {
+-    return formatCategoryAnswer(context.data, resolvedPeriod, context.summary);
++    return formatCategoryAnswer(context.data, PERIOD_LABELS[resolvedPeriod], context.summary);
+   }
+ 
+-  return formatSummaryAnswer(context.data, resolvedPeriod);
++  return formatSummaryAnswer(context.data, PERIOD_LABELS[resolvedPeriod]);
+ }
+diff --git a/scripts/smoke-openai.ts b/scripts/smoke-openai.ts
+new file mode 100644
+index 0000000..4667fde
+--- /dev/null
++++ b/scripts/smoke-openai.ts
+@@ -0,0 +1,128 @@
++/**
++ * OpenAI REAL API smoke test — เรียก API จริง (มีค่าใช้จ่ายเล็กน้อย) · ไม่แตะ DB ใด ๆ
++ *
++ * Run (ต้องยืนยันด้วย --confirm):
++ *   npm run smoke:openai -- --confirm
++ *   (= npx tsx --tsconfig scripts/tsconfig.ai-tests.json scripts/smoke-openai.ts --confirm)
++ *
++ * · โหลดเฉพาะตัวแปร OPENAI_* จาก .env.local — ลบ DATABASE_URL ออกจาก process ก่อนเริ่ม
++ * · ไม่พิมพ์ key · error แสดงเฉพาะ kind/status/code/requestId (ผ่าน lib/ai/openai-client)
++ * · เรียกผ่านโค้ดจริงของแอป: parseUserMessage (routine) · scanSlip (routine, vision) · callOpenAI("analysis") (primary)
++ * · ประมาณ 4 requests ต่อรอบ — ราคาตามหน้า pricing ของ model ที่ตั้งไว้
++ */
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { crc32, deflateSync } from "node:zlib";
++
++if (!process.argv.includes("--confirm")) {
++  console.log("Real OpenAI API smoke test (costs tokens). Re-run with --confirm to proceed.");
++  process.exit(2);
++}
++
++// ── ตัด env ที่ไม่เกี่ยว: ไม่มี DB ─────────────────────────────────────
++for (const k of Object.keys(process.env)) {
++  if (/^(DATABASE_URL|A3_DATABASE_URL|STRIPE_|OMISE_|SUPABASE_)/.test(k)) delete process.env[k];
++}
++for (const file of [".env.local", ".env"]) {
++  try {
++    for (const line of readFileSync(join(process.cwd(), file), "utf8").split(/\r?\n/)) {
++      const m = line.match(/^\s*(OPENAI_[A-Z_]+)\s*=\s*(.*)\s*$/);
++      if (!m) continue;
++      let val = m[2].trim();
++      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
++        val = val.slice(1, -1);
++      }
++      if (!(m[1] in process.env)) process.env[m[1]] = val;
++    }
++  } catch {
++    // optional file
++  }
++}
++
++/** PNG สีขาว w×h (RGB) — สร้างในเครื่อง ไม่ต้องใช้ไฟล์ภายนอก */
++function whitePng(w: number, h: number): string {
++  const chunk = (type: string, data: Buffer) => {
++    const len = Buffer.alloc(4);
++    len.writeUInt32BE(data.length);
++    const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
++    const crc = Buffer.alloc(4);
++    crc.writeUInt32BE(crc32(td) >>> 0);
++    return Buffer.concat([len, td, crc]);
++  };
++  const ihdr = Buffer.alloc(13);
++  ihdr.writeUInt32BE(w, 0);
++  ihdr.writeUInt32BE(h, 4);
++  ihdr[8] = 8; // bit depth
++  ihdr[9] = 2; // RGB
++  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 0xff)]);
++  const raw = Buffer.concat(Array.from({ length: h }, () => row));
++  return Buffer.concat([
++    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
++    chunk("IHDR", ihdr),
++    chunk("IDAT", deflateSync(raw)),
++    chunk("IEND", Buffer.alloc(0)),
++  ]).toString("base64");
++}
++
++let pass = 0;
++let fail = 0;
++function report(name: string, ok: boolean, ms: number, detail = ""): void {
++  if (ok) pass++;
++  else fail++;
++  console.log(`${ok ? "PASS" : "FAIL"} ${name} (${ms} ms)${detail ? ` — ${detail}` : ""}`);
++}
++
++async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
++  const t = Date.now();
++  const v = await fn();
++  return [v, Date.now() - t];
++}
++
++async function main(): Promise<void> {
++  const { describeAiConfig } = await import("../lib/ai/openai-config");
++  const cfg = describeAiConfig();
++  console.log("config:", JSON.stringify(cfg)); // ไม่มีค่า key
++  if (!cfg.apiKeyConfigured || !cfg.primaryModel || !cfg.routineModel) {
++    console.log("NOT CONFIGURED — set OPENAI_API_KEY and OPENAI_MODEL (+ optional OPENAI_MODEL_ROUTINE) in .env.local");
++    process.exit(1);
++  }
++  // กันยิงคำขอที่รู้อยู่แล้วว่าล้ม — ตรวจเฉพาะ prefix (ไม่พิมพ์ค่า)
++  if (!process.env.OPENAI_API_KEY?.trim().startsWith("sk-")) {
++    console.log("OPENAI_API_KEY does not look like an OpenAI API key (expected prefix sk-) — replace the placeholder in .env.local");
++    process.exit(1);
++  }
++
++  const { parseUserMessage } = await import("../lib/ai-chat");
++  const { scanSlip } = await import("../lib/ai-slip");
++  const { callOpenAI } = await import("../lib/ai/openai-client");
++  const { today } = await import("../lib/date");
++
++  const [rec, t1] = await timed(() => parseUserMessage("ซื้อกาแฟ 100 บาท จ่ายเงินสด", today()));
++  report(
++    `1 routine (${cfg.routineModel}) แชทบันทึกรายการ → record expense 100`,
++    rec.type === "record" && rec.entry.kind === "expense" && rec.entry.amount === 100,
++    t1,
++    `type=${rec.type}`,
++  );
++
++  const [q, t2] = await timed(() => parseUserMessage("วิเคราะห์ข้อมูลรายเดือนกันยายน", "2026-11-19"));
++  report(`2 routine (${cfg.routineModel}) กันยายน → 2026-09`,
++    q.type === "query" && q.period === "2026-09" && q.metric !== "on_hand", t2,
++    q.type === "query" ? `period=${q.period}, metric=${q.metric}` : `type=${q.type}`);
++
++  const [s, t3] = await timed(() => scanSlip(whitePng(64, 64), "image/png", "expense", "transfer"));
++  report(`3 routine (${cfg.routineModel}) vision input_image รับได้`, s.unavailable !== true, t3, `amount=${s.amount}`);
++
++  const [p, t4] = await timed(() => callOpenAI("analysis", { input: "ตอบกลับด้วยคำว่า OK เท่านั้น" }));
++  report(`4 primary (${cfg.primaryModel}) เข้าถึง model ได้`, p.ok, t4, p.ok ? `text=${(p.text ?? "").slice(0, 20)}` : `kind=${p.error.kind}`);
++}
++
++main()
++  .catch((err) => {
++    fail++;
++    console.log(`FAIL unexpected exception — ${err instanceof Error ? err.name : "unknown"}`);
++  })
++  .finally(() => {
++    console.log(`\nPASS ${pass} · FAIL ${fail}`);
++    process.exit(fail === 0 ? 0 : 1);
++  });
+diff --git a/scripts/test-openai-integration.ts b/scripts/test-openai-integration.ts
+new file mode 100644
+index 0000000..a17d189
+--- /dev/null
++++ b/scripts/test-openai-integration.ts
+@@ -0,0 +1,357 @@
++/**
++ * OpenAI integration — pure tests (ไม่มี network · ไม่มี DB · ไม่ใช้ key จริง)
++ *
++ * Run: npm run test:openai
++ *   (= npx tsx --tsconfig scripts/tsconfig.ai-tests.json scripts/test-openai-integration.ts)
++ *
++ * ครอบคลุม: config/model resolution (fail-closed) · error classification · request shape
++ * (Responses API, store:false, limits, timeout/retry) · parse แชท/สลิป/ใบเสร็จ ด้วย fake upstream ·
++ * missing key/model · upstream failures (401/403/404/429/5xx/timeout) · input limits ·
++ * log hygiene (ไม่มี key/prompt/รูปใน log) · static checks (ไม่มี hard-coded model, ไม่มี NEXT_PUBLIC key)
++ */
++import { readdirSync, readFileSync, statSync } from "node:fs";
++import { join, relative } from "node:path";
++import {
++  APIConnectionError,
++  APIConnectionTimeoutError,
++  AuthenticationError,
++  BadRequestError,
++  InternalServerError,
++  NotFoundError,
++  PermissionDeniedError,
++  RateLimitError,
++} from "openai";
++
++const FAKE_KEY = "sk-test-FAKEKEY-must-never-appear-in-logs-0123456789";
++const USER_TEXT = "ซื้อกาแฟ 100 บาท";
++const IMAGE_B64 = "QUJDREVGR0hJSktMTU5PUA=="; // ไม่ใช่รูปจริง — fake upstream ไม่ได้อ่าน
++
++// ── isolate env: ไม่มี DB, ไม่มี key จริง ─────────────────────────────
++delete process.env.DATABASE_URL;
++process.env.OPENAI_API_KEY = FAKE_KEY;
++process.env.OPENAI_MODEL = "primary-model-x";
++process.env.OPENAI_MODEL_ROUTINE = "routine-model-y";
++delete process.env.OPENAI_REASONING_EFFORT;
++
++let pass = 0;
++let fail = 0;
++function check(name: string, cond: boolean, detail = ""): void {
++  if (cond) {
++    pass++;
++    console.log(`PASS ${name}`);
++  } else {
++    fail++;
++    console.log(`FAIL ${name}${detail ? ` — ${detail}` : ""}`);
++  }
++}
++const head = (t: string) => console.log(`\n== ${t} ${"=".repeat(Math.max(0, 56 - t.length))}`);
++
++// capture server logs (console.error) เพื่อตรวจ hygiene
++const logs: string[] = [];
++const realConsoleError = console.error;
++console.error = (...args: unknown[]) => {
++  logs.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
++};
++
++type Captured = { body: Record<string, unknown>; options: Record<string, unknown> };
++const captured: Captured[] = [];
++let nextResult: () => Promise<unknown> = async () => ({ output: [] });
++
++const fakeApi = {
++  create: async (body: unknown, options: unknown) => {
++    captured.push({
++      body: body as Record<string, unknown>,
++      options: options as Record<string, unknown>,
++    });
++    return (await nextResult()) as never;
++  },
++};
++
++const reqHeaders = () => new Headers({ "x-request-id": "req_test_123" });
++const fnCall = (name: string, args: unknown) => ({
++  status: "completed",
++  output: [{ type: "function_call", name, arguments: JSON.stringify(args), call_id: "call_1" }],
++});
++
++const ROOT = process.cwd();
++const src = (p: string) => readFileSync(join(ROOT, p), "utf8");
++
++function listSource(dir: string): string[] {
++  const out: string[] = [];
++  const walk = (d: string) => {
++    for (const name of readdirSync(d)) {
++      const full = join(d, name);
++      const st = statSync(full);
++      if (st.isDirectory()) walk(full);
++      else if (/\.(ts|tsx|mjs|js)$/.test(name)) out.push(relative(ROOT, full).replace(/\\/g, "/"));
++    }
++  };
++  walk(join(ROOT, dir));
++  return out;
++}
++
++async function main(): Promise<void> {
++  const cfg = await import("../lib/ai/openai-config");
++  const client = await import("../lib/ai/openai-client");
++  const limitsMod = await import("../lib/ai/input-limits");
++  client.__setAiResponsesApiForTests(fakeApi);
++  const chat = await import("../lib/ai-chat");
++  const slip = await import("../lib/ai-slip");
++
++  // ══ 1 · CONFIG ═══════════════════════════════════════════════════
++  head("1 · CONFIG");
++  check("1.1 routine task ใช้ OPENAI_MODEL_ROUTINE", cfg.resolveModel("chat_parse", { OPENAI_MODEL: "a-1", OPENAI_MODEL_ROUTINE: "b-2" }) === "b-2");
++  check("1.2 routine ไม่ตั้ง → fallback OPENAI_MODEL", cfg.resolveModel("slip_scan", { OPENAI_MODEL: "a-1" }) === "a-1");
++  check("1.3 analysis ใช้ OPENAI_MODEL เสมอ", cfg.resolveModel("analysis", { OPENAI_MODEL: "a-1", OPENAI_MODEL_ROUTINE: "b-2" }) === "a-1");
++  check("1.4 ไม่ตั้ง model → null (fail-closed, ไม่มี hard-coded fallback)", cfg.resolveModel("chat_parse", {}) === null && cfg.resolveModel("analysis", { OPENAI_MODEL_ROUTINE: "b-2" }) === null);
++  check("1.5 model ID รูปแบบผิด → null", cfg.resolveModel("analysis", { OPENAI_MODEL: "bad model!" }) === null);
++  check("1.6 routine รูปแบบผิด → null (ไม่ fallback เงียบ)", cfg.resolveModel("chat_parse", { OPENAI_MODEL: "a-1", OPENAI_MODEL_ROUTINE: "x y" }) === null);
++  check("1.7 trim ช่องว่าง", cfg.resolveModel("analysis", { OPENAI_MODEL: "  a-1  " }) === "a-1");
++  check("1.8 key ว่าง/ช่องว่าง → null", cfg.resolveApiKey({ OPENAI_API_KEY: "   " }) === null && cfg.resolveApiKey({}) === null);
++  check("1.9 reasoning ค่าเริ่มต้น low", cfg.resolveReasoningEffort({}) === "low");
++  check("1.10 reasoning off → null · HIGH → high · ค่าแปลก → low",
++    cfg.resolveReasoningEffort({ OPENAI_REASONING_EFFORT: "off" }) === null &&
++    cfg.resolveReasoningEffort({ OPENAI_REASONING_EFFORT: "HIGH" }) === "high" &&
++    cfg.resolveReasoningEffort({ OPENAI_REASONING_EFFORT: "turbo" }) === "low");
++  const described = cfg.describeAiConfig();
++  check("1.11 describeAiConfig ไม่มีค่า key", described.apiKeyConfigured === true && !JSON.stringify(described).includes(FAKE_KEY));
++  check("1.12 limits มีครบทุก task และ > 0", (["chat_parse", "slip_scan", "receipt_scan", "analysis"] as const)
++    .every((t) => cfg.AI_TASK_LIMITS[t].maxOutputTokens > 0 && cfg.AI_TASK_LIMITS[t].timeoutMs > 0));
++  check("1.13 max retries = 1 (bounded)", cfg.AI_MAX_RETRIES === 1);
++
++  // ══ 2 · ERROR CLASSIFICATION ═════════════════════════════════════
++  head("2 · ERROR CLASSIFICATION");
++  const c401 = cfg.classifyAiError(new AuthenticationError(401, { message: `Incorrect API key provided: ${FAKE_KEY}`, code: "invalid_api_key" }, undefined, reqHeaders()));
++  check("2.1 401 → auth (+requestId)", c401.kind === "auth" && c401.status === 401 && c401.requestId === "req_test_123");
++  check("2.2 classification ไม่มี message ดิบ", !("message" in c401) && !JSON.stringify(c401).includes(FAKE_KEY));
++  check("2.3 403 → forbidden", cfg.classifyAiError(new PermissionDeniedError(403, { message: "x" }, undefined, reqHeaders())).kind === "forbidden");
++  check("2.4 404 → model_unavailable", cfg.classifyAiError(new NotFoundError(404, { message: "x", code: "model_not_found" }, undefined, reqHeaders())).kind === "model_unavailable");
++  check("2.5 400 model_not_found → model_unavailable", cfg.classifyAiError(new BadRequestError(400, { message: "x", code: "model_not_found" }, undefined, reqHeaders())).kind === "model_unavailable");
++  check("2.6 400 อื่น → bad_request", cfg.classifyAiError(new BadRequestError(400, { message: "x", code: "invalid_value" }, undefined, reqHeaders())).kind === "bad_request");
++  check("2.7 429 insufficient_quota → insufficient_quota", cfg.classifyAiError(new RateLimitError(429, { message: "x", code: "insufficient_quota" }, undefined, reqHeaders())).kind === "insufficient_quota");
++  check("2.8 429 slow_down → rate_limited", cfg.classifyAiError(new RateLimitError(429, { message: "x", code: "slow_down" }, undefined, reqHeaders())).kind === "rate_limited");
++  check("2.9 503 → upstream", cfg.classifyAiError(new InternalServerError(503, { message: "x", code: "server_is_overloaded" }, undefined, reqHeaders())).kind === "upstream");
++  check("2.10 timeout → timeout", cfg.classifyAiError(new APIConnectionTimeoutError()).kind === "timeout");
++  check("2.11 connection → connection", cfg.classifyAiError(new APIConnectionError({ message: "down" })).kind === "connection");
++  check("2.12 Error ทั่วไป → unknown", cfg.classifyAiError(new Error("boom")).kind === "unknown");
++
++  // ══ 3 · REQUEST SHAPE (callOpenAI) ═══════════════════════════════
++  head("3 · REQUEST SHAPE");
++  nextResult = async () => fnCall("record_entry", { kind: "expense", amount: 100, confidence: "high" });
++  captured.length = 0;
++  const r1 = await client.callOpenAI("chat_parse", {
++    input: "hello",
++    tools: [client.functionTool("record_entry", "d", { type: "object", properties: {} })],
++    toolChoice: "auto",
++  });
++  const b1 = captured[0]?.body ?? {};
++  const o1 = captured[0]?.options ?? {};
++  check("3.1 เรียก upstream 1 ครั้ง + ok", captured.length === 1 && r1.ok === true);
++  check("3.2 routine task ใช้ model routine จาก env", b1.model === "routine-model-y");
++  check("3.3 store:false", b1.store === false);
++  check("3.4 max_output_tokens ตาม limits", b1.max_output_tokens === cfg.AI_TASK_LIMITS.chat_parse.maxOutputTokens);
++  check("3.5 reasoning.effort = low", (b1.reasoning as { effort?: string } | undefined)?.effort === "low");
++  check("3.6 timeout + maxRetries ต่อ request", o1.timeout === cfg.AI_TASK_LIMITS.chat_parse.timeoutMs && o1.maxRetries === 1);
++  const t0 = (b1.tools as Array<Record<string, unknown>>)?.[0] ?? {};
++  check("3.7 function tool รูปแบบ Responses (flat, strict:false)", t0.type === "function" && t0.name === "record_entry" && t0.strict === false && !("function" in t0));
++  check("3.8 ไม่มี key ใน body/options", !JSON.stringify(captured).includes(FAKE_KEY));
++  check("3.9 parse function call args", r1.ok && r1.functionCall?.name === "record_entry" && r1.functionCall.args.amount === 100);
++
++  captured.length = 0;
++  nextResult = async () => ({ status: "completed", output_text: "OK" });
++  const r2 = await client.callOpenAI("analysis", { input: "ping" });
++  check("3.10 analysis ใช้ model หลัก + ไม่ส่ง tools เมื่อไม่มี", captured[0]?.body.model === "primary-model-x" && !("tools" in (captured[0]?.body ?? {})));
++  check("3.11 อ่าน output_text", r2.ok && r2.text === "OK");
++
++  nextResult = async () => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "สวัสดี" }] }] });
++  const r3 = await client.callOpenAI("chat_parse", { input: "x" });
++  check("3.12 อ่านข้อความจาก output message", r3.ok && r3.text === "สวัสดี" && r3.functionCall === null);
++
++  nextResult = async () => ({ status: "completed", output: [{ type: "function_call", name: "record_entry", arguments: "{not json" }] });
++  const r4 = await client.callOpenAI("chat_parse", { input: "x" });
++  check("3.13 arguments JSON เสีย → args {}", r4.ok && r4.functionCall !== null && Object.keys(r4.functionCall.args).length === 0);
++
++  nextResult = async () => ({ status: "incomplete", output: [] });
++  const r5 = await client.callOpenAI("chat_parse", { input: "x" });
++  check("3.14 incomplete + ไม่มี output → error incomplete", !r5.ok && r5.error.kind === "incomplete");
++
++  process.env.OPENAI_REASONING_EFFORT = "off";
++  captured.length = 0;
++  nextResult = async () => ({ output_text: "ok" });
++  await client.callOpenAI("chat_parse", { input: "x" });
++  check("3.15 OPENAI_REASONING_EFFORT=off → ไม่ส่ง reasoning", !("reasoning" in (captured[0]?.body ?? {})));
++  delete process.env.OPENAI_REASONING_EFFORT;
++
++  // ══ 4 · MISSING CONFIGURATION ════════════════════════════════════
++  head("4 · MISSING CONFIG");
++  captured.length = 0;
++  delete process.env.OPENAI_API_KEY;
++  const m1 = await client.callOpenAI("chat_parse", { input: "x" });
++  check("4.1 ไม่มี key → not_configured และไม่เรียก upstream", !m1.ok && m1.error.kind === "not_configured" && captured.length === 0);
++  const m1chat = await chat.parseUserMessage(USER_TEXT, "2026-10-28");
++  check("4.2 แชทเมื่อไม่มี key → 'Rizq ยังไม่พร้อม'", m1chat.type === "error" && m1chat.reply === "Rizq ยังไม่พร้อม");
++  const m1slip = await slip.scanSlip(IMAGE_B64, "image/jpeg", "expense", "transfer");
++  check("4.3 สลิปเมื่อไม่มี key → unavailable", m1slip.unavailable === true && m1slip.amount === null);
++  process.env.OPENAI_API_KEY = FAKE_KEY;
++
++  const savedModel = process.env.OPENAI_MODEL;
++  const savedRoutine = process.env.OPENAI_MODEL_ROUTINE;
++  delete process.env.OPENAI_MODEL;
++  delete process.env.OPENAI_MODEL_ROUTINE;
++  captured.length = 0;
++  const m2 = await client.callOpenAI("chat_parse", { input: "x" });
++  check("4.4 ไม่มี model → not_configured และไม่เรียก upstream", !m2.ok && m2.error.kind === "not_configured" && captured.length === 0);
++  process.env.OPENAI_MODEL = savedModel;
++  process.env.OPENAI_MODEL_ROUTINE = savedRoutine;
++
++  // ══ 5 · CHAT PARSE (lib/ai-chat) ═════════════════════════════════
++  head("5 · CHAT PARSE");
++  captured.length = 0;
++  nextResult = async () => fnCall("record_entry", { kind: "expense", amount: 100, category: "materials", payment_method: "cash", note: "กาแฟ", confidence: "high", reply: null });
++  const a1 = await chat.parseUserMessage(USER_TEXT, "2026-10-28");
++  check("5.1 record_entry → record (amount/kind/category)", a1.type === "record" && a1.entry.amount === 100 && a1.entry.kind === "expense" && a1.entry.category === "materials");
++  check("5.2 prompt มีข้อความผู้ใช้ + tools 2 ตัว + tool_choice auto",
++    String(captured[0]?.body.input).includes(USER_TEXT) &&
++    (captured[0]?.body.tools as unknown[]).length === 2 &&
++    captured[0]?.body.tool_choice === "auto");
++
++  nextResult = async () => fnCall("get_financial_summary", { period: "month", metric: "summary" });
++  const a2 = await chat.parseUserMessage("กำไรเดือนนี้", "2026-10-28");
++  check("5.3 get_financial_summary → query (ตัวเลขมาจาก DB ไม่ใช่ model)", a2.type === "query" && a2.period === "month" && a2.metric === "summary");
++
++  nextResult = async () => fnCall("record_entry", { kind: "expense", amount: null, confidence: "low", reply: "ซื้ออะไร ราคาเท่าไหร่คะ" });
++  const a3 = await chat.parseUserMessage("ซื้อของ", "2026-10-28");
++  check("5.4 ข้อมูลไม่พอ → reply ถามกลับ", a3.type === "reply" && a3.reply === "ซื้ออะไร ราคาเท่าไหร่คะ");
++
++  nextResult = async () => ({ output_text: "สวัสดีค่ะ" });
++  const a4 = await chat.parseUserMessage("สวัสดี", "2026-10-28");
++  check("5.5 คุยทั่วไป → reply ข้อความ", a4.type === "reply" && a4.reply === "สวัสดีค่ะ");
++
++  nextResult = async () => fnCall("record_entry", { kind: "expense", amount: 50, category: "not_a_category", confidence: "high" });
++  const a5 = await chat.parseUserMessage("ซื้อของ 50", "2026-10-28");
++  check("5.6 category นอก list → null (validate ฝั่ง server)", a5.type === "record" && a5.entry.category === null);
++
++  // ══ 6 · UPSTREAM FAILURES (mocked) ═══════════════════════════════
++  head("6 · UPSTREAM FAILURES");
++  const failures: Array<[string, () => Error, string]> = [
++    ["401 invalid key", () => new AuthenticationError(401, { message: `Incorrect API key provided: ${FAKE_KEY}`, code: "invalid_api_key" }, undefined, reqHeaders()), "auth"],
++    ["404 model", () => new NotFoundError(404, { message: "The model does not exist", code: "model_not_found" }, undefined, reqHeaders()), "model_unavailable"],
++    ["429 rate limit", () => new RateLimitError(429, { message: "slow down", code: "slow_down" }, undefined, reqHeaders()), "rate_limited"],
++    ["429 quota", () => new RateLimitError(429, { message: "quota", code: "insufficient_quota" }, undefined, reqHeaders()), "insufficient_quota"],
++    ["500 upstream", () => new InternalServerError(500, { message: "oops" }, undefined, reqHeaders()), "upstream"],
++    ["timeout", () => new APIConnectionTimeoutError(), "timeout"],
++  ];
++  for (const [label, mk, kind] of failures) {
++    nextResult = async () => {
++      throw mk();
++    };
++    const r = await client.callOpenAI("chat_parse", { input: USER_TEXT });
++    const a = await chat.parseUserMessage(USER_TEXT, "2026-10-28");
++    check(`6.x ${label} → ${kind} · แชทตอบข้อความทั่วไป ไม่ throw`,
++      !r.ok && r.error.kind === kind && a.type === "error" && a.reply === "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง",
++      !r.ok ? r.error.kind : "ok");
++  }
++  nextResult = async () => {
++    throw new InternalServerError(503, { message: "overloaded" }, undefined, reqHeaders());
++  };
++  const s503 = await slip.scanSlip(IMAGE_B64, "image/jpeg", "expense", "transfer");
++  check("6.y สลิป upstream ล่ม → unavailable (ไม่ใช่ 'อ่านไม่ชัด')", s503.unavailable === true);
++  const rc503 = await slip.scanReceipt(IMAGE_B64, "image/jpeg", "expense");
++  check("6.z ใบเสร็จ upstream ล่ม → unavailable (ผู้เรียกไม่ fallback สแกนซ้ำ)", rc503.unavailable === true && rc503.items.length === 0);
++
++  // ══ 7 · SLIP / RECEIPT ═══════════════════════════════════════════
++  head("7 · SLIP / RECEIPT");
++  captured.length = 0;
++  nextResult = async () => fnCall("extract_slip", { amount: 250, entry_date: "2026-10-27", payment_method: "transfer", category: "materials", merchant_name: "ร้านA", confidence: "high" });
++  const sl = await slip.scanSlip(IMAGE_B64, "image/png", "expense", "transfer", "วัตถุดิบ");
++  const slBody = captured[0]?.body ?? {};
++  const slContent = ((slBody.input as Array<{ content: Array<Record<string, unknown>> }>)?.[0]?.content) ?? [];
++  const img = slContent.find((c) => c.type === "input_image");
++  check("7.1 parse สลิป", sl.amount === 250 && sl.paymentMethod === "transfer" && sl.category === "materials" && sl.unavailable === undefined);
++  check("7.2 input_image เป็น data URL + detail auto", typeof img?.image_url === "string" && (img.image_url as string).startsWith("data:image/png;base64,") && img.detail === "auto");
++  check("7.3 บังคับเรียก extract_slip + routine model", JSON.stringify(slBody.tool_choice) === JSON.stringify({ type: "function", name: "extract_slip" }) && slBody.model === "routine-model-y");
++  check("7.4 slip_scan limits", slBody.max_output_tokens === cfg.AI_TASK_LIMITS.slip_scan.maxOutputTokens && captured[0]?.options.timeout === cfg.AI_TASK_LIMITS.slip_scan.timeoutMs);
++
++  nextResult = async () => ({ output_text: "อ่านไม่ได้" });
++  const sl2 = await slip.scanSlip(IMAGE_B64, "image/jpeg", "expense", "transfer");
++  check("7.5 ไม่มี function call → อ่านไม่ชัด (ไม่ใช่ unavailable)", sl2.amount === null && sl2.unavailable === undefined);
++
++  captured.length = 0;
++  nextResult = async () => fnCall("extract_receipt_items", {
++    merchantName: "Makro", entryDate: "2026-10-27", paymentMethod: "cash", totalAmount: 230,
++    items: [
++      { note: "นม", amount: 100, category: "materials", confidence: "high" },
++      { note: "แก้ว", amount: 130, category: "packaging", confidence: "medium" },
++      { note: "ส่วนลด", amount: 0, category: null, confidence: "low" },
++    ],
++    confidence: "high",
++  });
++  const rc = await slip.scanReceipt(IMAGE_B64, "image/jpeg", "expense", "ร้านแม็คโคร");
++  const rcBody = captured[0]?.body ?? {};
++  check("7.6 parse ใบเสร็จ (กรอง amount ≤ 0)", rc.items.length === 2 && rc.totalAmount === 230 && rc.merchantName === "Makro" && rc.unavailable === undefined);
++  check("7.7 ใบเสร็จ: instructions + detail high + receipt limits",
++    typeof rcBody.instructions === "string" &&
++    JSON.stringify(rcBody.input).includes('"detail":"high"') &&
++    rcBody.max_output_tokens === cfg.AI_TASK_LIMITS.receipt_scan.maxOutputTokens);
++
++  // ══ 8 · INPUT LIMITS ═════════════════════════════════════════════
++  head("8 · INPUT LIMITS");
++  const L = limitsMod.AI_INPUT_LIMITS;
++  check("8.1 ข้อความ = เพดาน → ผ่าน", limitsMod.checkChatText("ก".repeat(L.chatTextMaxChars)) === null);
++  check("8.2 ข้อความเกินเพดาน → 400 text_too_long", limitsMod.checkChatText("ก".repeat(L.chatTextMaxChars + 1))?.code === "text_too_long");
++  check("8.3 รูปเกินเพดาน → image_too_large", limitsMod.checkImageInput({ imageBase64: "A".repeat(L.imageBase64MaxChars + 1) })?.code === "image_too_large");
++  check("8.4 caption เกินเพดาน → caption_too_long", limitsMod.checkImageInput({ imageBase64: "AAAA", caption: "x".repeat(L.captionMaxChars + 1) })?.code === "caption_too_long");
++  check("8.5 caption ไม่ใช่ string → ไม่ล้ม", limitsMod.checkImageInput({ imageBase64: "AAAA", caption: 123 }) === null);
++
++  // ══ 9 · LOG HYGIENE ══════════════════════════════════════════════
++  head("9 · LOG HYGIENE");
++  const allLogs = logs.join("\n");
++  check("9.1 มี log ความล้มเหลวแบบมีโครงสร้าง", allLogs.includes("[ai] openai request failed") && allLogs.includes('"kind":"auth"') && allLogs.includes("req_test_123"));
++  check("9.2 log ไม่มี key", !allLogs.includes(FAKE_KEY));
++  check("9.3 log ไม่มี message ดิบจาก upstream", !allLogs.includes("Incorrect API key") && !allLogs.includes("The model does not exist"));
++  check("9.4 log ไม่มีข้อความผู้ใช้/รูป", !allLogs.includes(USER_TEXT) && !allLogs.includes(IMAGE_B64));
++
++  // ══ 10 · STATIC CHECKS ═══════════════════════════════════════════
++  head("10 · STATIC CHECKS");
++  const appFiles = [...listSource("app"), ...listSource("lib"), ...listSource("components")];
++  const offenders = (re: RegExp, allow: string[] = []) =>
++    appFiles.filter((f) => !allow.includes(f) && re.test(src(f)));
++  const hard = offenders(/["'`]gpt-[0-9]/);
++  check("10.1 ไม่มี model ID hard-coded ใน app/lib/components", hard.length === 0, hard.join(", "));
++  const cc = offenders(/chat\.completions/);
++  check("10.2 ไม่มี Chat Completions เหลือ", cc.length === 0, cc.join(", "));
++  const pub = offenders(/NEXT_PUBLIC_OPENAI/);
++  check("10.3 ไม่มี NEXT_PUBLIC_OPENAI*", pub.length === 0, pub.join(", "));
++  const ctor = offenders(/new OpenAI\(/, ["lib/ai/openai-client.ts"]);
++  check("10.4 สร้าง OpenAI client ที่เดียว (lib/ai/openai-client.ts)", ctor.length === 0, ctor.join(", "));
++  check("10.5 openai-client เป็น server-only", /^import "server-only";/.test(src("lib/ai/openai-client.ts")));
++  const clientImporters = appFiles.filter((f) => /^\s*["']use client["']/m.test(src(f)) && /from\s+["']@\/lib\/(ai\/|ai-chat|ai-slip|booth-ai-chat|personal-ai-chat)/.test(src(f)));
++  check("10.6 client component ไม่ import โมดูล AI ฝั่ง server", clientImporters.length === 0, clientImporters.join(", "));
++  check("10.7 .env.example ไม่มีค่า key จริง", /^OPENAI_API_KEY=\s*$/m.test(src(".env.example")) && /^OPENAI_MODEL=\s*$/m.test(src(".env.example")));
++
++  // ด่าน route: input check + rate limit ต้องมาก่อนหัก token / บันทึกข้อความ
++  const order = (file: string, before: string[], after: string) => {
++    const s = src(file);
++    const iAfter = s.indexOf(after);
++    return iAfter >= 0 && before.every((b) => s.indexOf(b) >= 0 && s.indexOf(b) < iAfter);
++  };
++  check("10.8 /api/chat: checkChatText + rate limit ก่อนบันทึกข้อความ", order("app/api/chat/route.ts", ["checkChatText(", "aiRateLimitExceeded("], "insertChatMessage(user.id, { role: \"user\""));
++  check("10.9 /api/chat/scan: checkImageInput + rate limit ก่อนหัก token", order("app/api/chat/scan/route.ts", ["checkImageInput(", "aiRateLimitExceeded("], "checkAndDeductTokens("));
++  check("10.10 /api/ai/scan-slip: มี rate limit + quota ก่อนเรียก AI", order("app/api/ai/scan-slip/route.ts", ["checkImageInput(", "aiRateLimitExceeded(", "checkAndDeductTokens("], "await scanSlip("));
++  check("10.11 /api/booth/[id]/chat: รูป + ข้อความผ่านด่าน", order("app/api/booth/[boothId]/chat/route.ts", ["checkImageInput(", "aiRateLimitExceeded("], "checkAndDeductTokens(") && order("app/api/booth/[boothId]/chat/route.ts", ["checkChatText("], "insertBoothChatMessage(user.id, boothId, { role: \"user\""));
++  check("10.12 /api/personal/chat: guard → ด่าน AI → token", order("app/api/personal/chat/route.ts", ["personalApiGuard(", "checkImageInput(", "aiRateLimitExceeded("], "checkAndDeductTokens(") && order("app/api/personal/chat/route.ts", ["checkChatText("], "insertPersonalChatMessage(user.id, { role: \"user\""));
++  check("10.13 /api/personal/chat/scan: guard → ด่าน AI → token", order("app/api/personal/chat/scan/route.ts", ["personalApiGuard(", "checkImageInput(", "aiRateLimitExceeded("], "checkAndDeductTokens("));
++
++  client.__setAiResponsesApiForTests(null);
++}
++
++main()
++  .catch((err) => {
++    fail++;
++    console.log(`FAIL unexpected exception — ${err instanceof Error ? err.name : "unknown"}`);
++  })
++  .finally(() => {
++    console.error = realConsoleError;
++    console.log(`\n== SUMMARY ${"=".repeat(46)}\nPASS ${pass} · FAIL ${fail}`);
++    process.exit(fail === 0 ? 0 : 1);
++  });
+diff --git a/scripts/tsconfig.ai-tests.json b/scripts/tsconfig.ai-tests.json
+new file mode 100644
+index 0000000..f02aa1d
+--- /dev/null
++++ b/scripts/tsconfig.ai-tests.json
+@@ -0,0 +1,9 @@
++{
++  "extends": "../tsconfig.json",
++  "compilerOptions": {
++    "paths": {
++      "@/*": ["../*"],
++      "server-only": ["./stubs/server-only.ts"]
++    }
++  }
++}
