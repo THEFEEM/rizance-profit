@@ -74,6 +74,32 @@ export async function savePushSubscription(
 
 // ── ฝั่งพนักงาน (ร้าน) ───────────────────────────────────────────
 
+/**
+ * เปิด/ปิด "แจ้งเตือนผู้จัดการ" บนเครื่องนี้ (0112) — route ต้องปลดล็อกผู้จัดการก่อนเรียก
+ * เปิด = upsert subscription + manager_alerts true · ปิด = แค่ลดสิทธิ์ (ยังรับออเดอร์/แชทได้)
+ */
+export async function setManagerPushSub(
+  userId: string,
+  sub: PushSubscriptionInput,
+  enabled: boolean,
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO pos_staff_push_subs (user_id, endpoint, p256dh, auth, manager_alerts)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (user_id, endpoint) DO UPDATE
+       SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, manager_alerts = EXCLUDED.manager_alerts`,
+    [userId, sub.endpoint, sub.keys.p256dh, sub.keys.auth, enabled],
+  );
+}
+
+export async function managerPushEnabled(userId: string, endpoint: string): Promise<boolean> {
+  const { rows } = await pool.query<{ on: boolean }>(
+    `SELECT manager_alerts AS on FROM pos_staff_push_subs WHERE user_id = $1 AND endpoint = $2`,
+    [userId, endpoint],
+  );
+  return rows[0]?.on === true;
+}
+
 /** เก็บ subscription มือถือ/เบราว์เซอร์ของร้าน (กี่เครื่องก็ได้ต่อ user) */
 export async function saveStaffPushSub(
   userId: string,
@@ -95,6 +121,12 @@ export async function saveStaffPushSub(
 export async function pushStaff(
   userId: string,
   payload: { title: string; body: string; tag: string },
+  /**
+   * managerOnly (0112 · demo-1226): ส่งเฉพาะเครื่องที่เปิด "แจ้งเตือนผู้จัดการ" ไว้
+   *   ใช้กับเรื่องเงิน เช่น ยกเลิกบิล — ห้ามเด้งที่เครื่องหน้าเคาน์เตอร์
+   * path: หน้าที่เปิดเมื่อแตะแจ้งเตือน (ค่าเดิม /orders)
+   */
+  opts: { managerOnly?: boolean; path?: string } = {},
 ): Promise<void> {
   if (!ensureConfigured()) {
     console.warn("[pos-push] pushStaff skipped — VAPID not configured");
@@ -107,8 +139,9 @@ export async function pushStaff(
       p256dh: string;
       auth: string;
     }>(
-      `SELECT id, endpoint, p256dh, auth FROM pos_staff_push_subs WHERE user_id = $1`,
-      [userId],
+      `SELECT id, endpoint, p256dh, auth FROM pos_staff_push_subs
+       WHERE user_id = $1 AND ($2::boolean IS NOT TRUE OR manager_alerts)`,
+      [userId, opts.managerOnly === true],
     );
     if (rows.length === 0) {
       console.info("[pos-push] webpush skip — no subs", { table: "pos_staff_push_subs" });
@@ -116,7 +149,7 @@ export async function pushStaff(
     }
 
     const base = process.env.NEXT_PUBLIC_POS_APP_URL?.trim() || "https://pos.rizance.app";
-    const json = JSON.stringify({ ...payload, url: `${base}/orders` });
+    const json = JSON.stringify({ ...payload, url: `${base}${opts.path ?? "/orders"}` });
 
     const stale: string[] = [];
     let ok = 0;

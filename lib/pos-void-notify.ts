@@ -8,7 +8,8 @@ import { createNote } from "@/lib/store-note-queries";
  * ช่องทาง 3 ชั้น (ใช้ของที่มีอยู่แล้ว ไม่มี migration):
  *   1) hr_audit_logs (logManager)  — audit log ถาวร
  *   2) สมุดร้าน (store_notes)       — เห็นเฉพาะเจ้าของ/ผู้จัดการ (visibility owner_manager)
- *   3) web push (pushStaff)        — ⚠️ ไปทุกเครื่องที่ร้านลงทะเบียนไว้ รวมเครื่องหน้าเคาน์เตอร์
+ *   3) web push เฉพาะเครื่องที่เปิด "แจ้งเตือนผู้จัดการ" (0112) — ไม่เด้งที่เครื่องหน้าเคาน์เตอร์
+ *      ยังไม่มีเครื่องไหนเปิด → ข้าม push (มี log) · audit + สมุดร้านยังบันทึกเสมอ
  *
  * เรียกหลัง COMMIT แล้วเท่านั้น — การแจ้งล้มต้องไม่ทำให้การยกเลิกพัง
  * แต่ห้ามเงียบ: log error พร้อมช่องทางที่ล้มเสมอ
@@ -50,7 +51,7 @@ export async function notifyBillVoided(
       title: `🧾 ${title}`,
       body: `${method} · ${info.reason}`,
       tag: `pos-bill-void-${info.billId}`,
-    }),
+    }, { managerOnly: true, path: "/history" }),
   ]);
 
   results.forEach((r, i) => {
