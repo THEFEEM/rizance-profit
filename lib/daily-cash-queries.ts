@@ -50,6 +50,20 @@ export class CashReasonRequiredError extends Error {
     this.name = "CashReasonRequiredError";
   }
 }
+/** A6 (demo-1226) — ยืนยันยอดนับไปแล้ว: นับซ้ำ / เพิ่มรายการเงินสดไม่ได้ */
+export class CashAlreadyCountedError extends Error {
+  constructor() {
+    super("cash_already_counted");
+    this.name = "CashAlreadyCountedError";
+  }
+}
+/** A6 — ตอนปิดส่งยอดนับมาไม่ตรงกับที่ล็อกไว้ตอน count */
+export class CashCountMismatchError extends Error {
+  constructor() {
+    super("cash_count_mismatch");
+    this.name = "CashCountMismatchError";
+  }
+}
 export class OpeningCashRequiredError extends Error {
   constructor() {
     super("opening_cash_required");
@@ -111,11 +125,21 @@ export type DailyCashView = {
   /** ค่าที่ระบบเสนอให้ตอนยังไม่เริ่ม (จากเช็คปิดของวันก่อน) */
   suggestedOpening: string | null;
 
-  cashSales: string;
+  /**
+   * A6 (demo-1226) ปิดตา: null ระหว่างที่ยังไม่ได้ยืนยันยอดนับ (blind = true)
+   * ยอดขายเงินสด + ยกมา − รายจ่าย ฯลฯ = ยอดที่ควรมี → โชว์ตัวใดตัวหนึ่งก็เดาได้
+   */
+  cashSales: string | null;
   cashExpenses: string;
   cashIn: string;
   withdrawals: string;
   expectedCash: string | null;
+
+  /** A6 — true = ยังไม่ยืนยันยอดนับ → server ไม่ส่ง cashSales/expectedCash/difference */
+  blind: boolean;
+  /** A6 — ยอดนับที่ล็อกไว้ (หลัง count) · ปิดแล้ว = actualCash */
+  countedCash: string | null;
+  countedAt: string | null;
 
   /** snapshot หลังปิด (ตัวเลขนิ่ง) */
   actualCash: string | null;
@@ -250,6 +274,7 @@ type CheckRow = {
   expected_cash: string | null; actual_cash: string | null;
   difference: string | null; difference_reason: string | null;
   counted_by_name: string | null; completed_at: string | null;
+  counted_cash: string | null; counted_at: string | null;
 };
 
 const CHECK_COLS = `id, business_date::text AS business_date, status,
@@ -258,7 +283,8 @@ const CHECK_COLS = `id, business_date::text AS business_date, status,
   cash_in::text AS cash_in, withdrawals::text AS withdrawals,
   expected_cash::text AS expected_cash, actual_cash::text AS actual_cash,
   difference::text AS difference, difference_reason,
-  counted_by_name, completed_at::text AS completed_at`;
+  counted_by_name, completed_at::text AS completed_at,
+  counted_cash::text AS counted_cash, counted_at::text AS counted_at`;
 
 /** view ของเช็คที่ "ปิดแล้ว" — ทุกตัวเลขจาก snapshot (รายการย่อยเป็นข้อมูลประกอบ) */
 async function completedView(userId: string, check: CheckRow): Promise<DailyCashView> {
@@ -278,6 +304,9 @@ async function completedView(userId: string, check: CheckRow): Promise<DailyCash
     cashIn: check.cash_in ?? "0",
     withdrawals: check.withdrawals ?? "0",
     expectedCash: check.expected_cash,
+    blind: false,
+    countedCash: check.counted_cash ?? check.actual_cash,
+    countedAt: check.counted_at,
     actualCash: check.actual_cash,
     difference: check.difference,
     differenceReason: check.difference_reason,
@@ -324,6 +353,9 @@ export async function dailyCashViewForUser(userId: string): Promise<DailyCashVie
             toCents(live.withdrawals),
         );
 
+  // A6 ปิดตา: ยังไม่ยืนยันยอดนับ → ไม่ส่งตัวเลขที่ใช้เดายอดควรมีออกไปเลย (ไม่ใช่แค่ซ่อนที่จอ)
+  const counted = check?.counted_cash ?? null;
+  const blind = counted == null;
   return {
     businessDate: date,
     status: check ? "open" : "not_started",
@@ -331,13 +363,20 @@ export async function dailyCashViewForUser(userId: string): Promise<DailyCashVie
     openingCash: opening,
     openingSource: check?.opening_source ?? null,
     suggestedOpening: check ? null : await suggestedOpening(userId, date),
-    cashSales: live.cashSales,
+    cashSales: blind ? null : live.cashSales,
     cashExpenses: live.cashExpenses,
     cashIn: live.cashIn,
     withdrawals: live.withdrawals,
-    expectedCash: expected,
+    expectedCash: blind ? null : expected,
+    blind,
+    countedCash: counted,
+    countedAt: check?.counted_at ?? null,
     actualCash: null,
-    difference: null,
+    // ผลต่างพรีวิวหลังนับ (ตัวจริง snapshot ตอนปิด)
+    difference:
+      !blind && expected != null && counted != null
+        ? centsToDecimalString(toCents(counted) - toCents(expected))
+        : null,
     differenceReason: null,
     countedByName: null,
     completedAt: null,
@@ -439,15 +478,91 @@ export async function addCashMovementForUser(
   return dailyCashViewForUser(userId);
 }
 
-/** เช็คของวันนี้ปิดแล้วห้ามเพิ่มรายการเงินสดผ่านหน้านี้ (snapshot ต้องนิ่ง) */
+/**
+ * เช็คของวันนี้ปิดแล้วห้ามเพิ่มรายการเงินสดผ่านหน้านี้ (snapshot ต้องนิ่ง)
+ * A6 (demo-1226): ยืนยันยอดนับแล้วก็ห้าม — กันเห็นว่าขาดแล้วเพิ่ม "รายจ่าย/ถอนออก" มาปิดยอด
+ */
 async function assertNotCompleted(userId: string): Promise<void> {
   const cutoff = await getDayCutoffHour(userId);
   const date = businessDate(cutoff);
-  const { rows } = await pool.query<{ status: string }>(
-    `SELECT status FROM daily_cash_checks WHERE user_id = $1 AND business_date = $2::date`,
+  const { rows } = await pool.query<{ status: string; counted: boolean }>(
+    `SELECT status, counted_at IS NOT NULL AS counted
+     FROM daily_cash_checks WHERE user_id = $1 AND business_date = $2::date`,
     [userId, date],
   );
   if (rows[0]?.status === "completed") throw new CashCheckCompletedError();
+  if (rows[0]?.counted) throw new CashAlreadyCountedError();
+}
+
+/**
+ * A6 (demo-1226) — จังหวะที่ 1 ของการปิดแบบปิดตา: ยืนยันยอดนับ
+ * ล็อก counted_cash ได้ครั้งเดียว · ก่อนจังหวะนี้ API ไม่ส่งยอดคาดออกไป
+ * หลังจังหวะนี้ view จะเผย cashSales/expectedCash/difference ให้ใส่เหตุผลแล้วปิด
+ */
+export async function countCashForUser(
+  userId: string,
+  actor: CashActor,
+  input: { actualCash: number },
+): Promise<DailyCashView> {
+  const cutoff = await getDayCutoffHour(userId);
+  const date = businessDate(cutoff);
+  const actualCents = Math.round(input.actualCash * 100);
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: checks } = await client.query<{
+      id: string; status: string; opening_cash: string; counted: boolean;
+    }>(
+      `SELECT id, status, opening_cash::text AS opening_cash, counted_at IS NOT NULL AS counted
+       FROM daily_cash_checks
+       WHERE user_id = $1 AND business_date = $2::date
+       FOR UPDATE`,
+      [userId, date],
+    );
+    if (!checks[0]) throw new CashCheckNotFoundError();
+    if (checks[0].status === "completed") throw new CashCheckCompletedError();
+    if (checks[0].counted) throw new CashAlreadyCountedError();
+
+    await client.query(
+      `UPDATE daily_cash_checks SET
+         counted_cash = $2, counted_at = now(),
+         counted_by_employee_id = $3, counted_by_name = $4, updated_at = now()
+       WHERE id = $1`,
+      [checks[0].id, centsToDecimalString(actualCents), actor.employeeId, actor.name],
+    );
+
+    // audit: บันทึกยอดคาด ณ วินาทีนับไว้ด้วย (เจ้าของเห็นใน log · คนนับไม่เห็นก่อนนับ)
+    const live = await liveTotals(userId, date);
+    const expectedCents =
+      toCents(checks[0].opening_cash) +
+      toCents(live.cashSales) -
+      toCents(live.cashExpenses) +
+      toCents(live.cashIn) -
+      toCents(live.withdrawals);
+    await client.query(
+      `INSERT INTO hr_audit_logs (user_id, actor, employee_id, action, detail)
+       VALUES ($1, $2, $3, 'cash_counted', $4)`,
+      [
+        userId,
+        actor.employeeId ? "staff" : "owner",
+        actor.employeeId,
+        JSON.stringify({
+          businessDate: date,
+          counted: centsToDecimalString(actualCents),
+          expectedAtCount: centsToDecimalString(expectedCents),
+          differenceAtCount: centsToDecimalString(actualCents - expectedCents),
+        }),
+      ],
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+  return dailyCashViewForUser(userId);
 }
 
 /** ปิดเช็ค — จุดเดียวที่ client ส่งตัวเลข (นับจริง) */
@@ -465,9 +580,9 @@ export async function completeCashCheckForUser(
 
     // ล็อกเช็ค — ต้องเริ่มไว้แล้วและยังไม่ปิด
     const { rows: checks } = await client.query<{
-      id: string; status: string; opening_cash: string;
+      id: string; status: string; opening_cash: string; counted_cash: string | null;
     }>(
-      `SELECT id, status, opening_cash::text AS opening_cash
+      `SELECT id, status, opening_cash::text AS opening_cash, counted_cash::text AS counted_cash
        FROM daily_cash_checks
        WHERE user_id = $1 AND business_date = $2::date
        FOR UPDATE`,
@@ -484,7 +599,12 @@ export async function completeCashCheckForUser(
       toCents(live.cashExpenses) +
       toCents(live.cashIn) -
       toCents(live.withdrawals);
-    const actualCents = Math.round(input.actualCash * 100);
+    // A6: ยืนยันยอดนับไว้แล้ว → ใช้ยอดที่ล็อก · ส่งมาไม่ตรง = ปฏิเสธ (กันแก้ยอดหลังเห็นผลต่าง)
+    //     ยังไม่ count (client รุ่นเก่า) → ถือว่าส่งยอดนับมาพร้อมปิด เหมือนเดิม
+    const lockedCents = checks[0].counted_cash != null ? toCents(checks[0].counted_cash) : null;
+    const sentCents = Math.round(input.actualCash * 100);
+    if (lockedCents != null && sentCents !== lockedCents) throw new CashCountMismatchError();
+    const actualCents = lockedCents ?? sentCents;
     const diffCents = actualCents - expectedCents;
 
     // เงินไม่ตรง → ต้องบอกเหตุผล (DB CHECK บังคับซ้ำอีกชั้น)
@@ -650,6 +770,15 @@ export async function addCashMovement(
   const emp = await managerByToken(token);
   if (!emp) throw new CashCheckNotFoundError();
   return addCashMovementForUser(emp.user_id, { employeeId: emp.id, name: emp.name }, input);
+}
+
+export async function countCash(
+  token: string,
+  input: { actualCash: number },
+): Promise<DailyCashView> {
+  const emp = await managerByToken(token);
+  if (!emp) throw new CashCheckNotFoundError();
+  return countCashForUser(emp.user_id, { employeeId: emp.id, name: emp.name }, input);
 }
 
 export async function completeCashCheck(

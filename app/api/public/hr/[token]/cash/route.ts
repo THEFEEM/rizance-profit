@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  CashAlreadyCountedError,
   CashCheckCompletedError,
   CashCheckNotFoundError,
+  CashCountMismatchError,
   CashReasonRequiredError,
   OpeningCashRequiredError,
   addCashExpense,
   addCashMovement,
   completeCashCheck,
+  countCash,
   dailyCashView,
   startCashCheck,
 } from "@/lib/daily-cash-queries";
@@ -18,7 +21,8 @@ import { z } from "zod";
  * เงินสดประจำวัน — ฝั่งแอปผู้จัดการ /e/[token]
  *
  * GET   → จอเงินสดวันนี้ (ปิดแล้ว = snapshot · ยังไม่ปิด = สด)
- * POST  → {action:'start'|'expense'|'movement'} เริ่มเช็ค / เพิ่มรายจ่าย / เงินเข้า-ถอน
+ * POST  → {action:'start'|'expense'|'movement'|'count'} เริ่มเช็ค / เพิ่มรายจ่าย / เงินเข้า-ถอน /
+ *          ยืนยันยอดนับแบบปิดตา (A6 · ก่อนนับ view ไม่มี cashSales/expectedCash)
  * PUT   → ปิดเช็ค: client ส่งได้แค่ "นับจริง" + เหตุผลถ้าไม่ตรง
  *          ยอดขาย/รายจ่าย/expected ทั้งหมด server คำนวณ ณ วินาทีปิด
  */
@@ -40,8 +44,12 @@ function mapError(err: unknown): NextResponse | null {
   if (err instanceof CashCheckNotFoundError) {
     return NextResponse.json({ error: err.message }, { status: 404 });
   }
-  if (err instanceof CashCheckCompletedError) {
-    return NextResponse.json({ error: err.message }, { status: 409 });
+  if (
+    err instanceof CashCheckCompletedError ||
+    err instanceof CashAlreadyCountedError ||
+    err instanceof CashCountMismatchError
+  ) {
+    return NextResponse.json({ error: (err as Error).message }, { status: 409 });
   }
   if (err instanceof CashReasonRequiredError || err instanceof OpeningCashRequiredError) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
@@ -85,6 +93,11 @@ const postSchema = z.discriminatedUnion("action", [
     amount: z.number().positive().max(10_000_000),
     reason: z.string().trim().min(1).max(255),
   }),
+  // A6 (demo-1226) — ยืนยันยอดนับ (ปิดตา) · ล็อกได้ครั้งเดียว
+  z.object({
+    action: z.literal("count"),
+    actualCash: z.number().min(0).max(10_000_000),
+  }),
 ]);
 
 export async function POST(
@@ -111,7 +124,9 @@ export async function POST(
         ? await startCashCheck(token, { openingCash: d.openingCash ?? null })
         : d.action === "expense"
           ? await addCashExpense(token, d)
-          : await addCashMovement(token, d);
+          : d.action === "count"
+            ? await countCash(token, d)
+            : await addCashMovement(token, d);
     return NextResponse.json({ data: view });
   } catch (err) {
     const mapped = mapError(err);

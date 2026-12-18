@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireManagerUnlock, requirePosSessionAndPlan } from "@/lib/pos-auth";
 import { pool } from "@/lib/db";
 import {
+  CashAlreadyCountedError,
   CashCheckCompletedError,
   CashCheckNotFoundError,
+  CashCountMismatchError,
   CashReasonRequiredError,
   OWNER_ACTOR,
   OpeningCashRequiredError,
@@ -13,6 +15,7 @@ import {
   cashDayDetail,
   cashHistory,
   completeCashCheckForUser,
+  countCashForUser,
   dailyCashViewForUser,
   startCashCheckForUser,
   type DailyCashView,
@@ -25,7 +28,8 @@ import { z } from "zod";
  * GET                    → จอเงินสดวันนี้ (+report ถ้าปิดแล้ว)
  * GET ?view=history      → ประวัติเช็คที่ปิดแล้ว (snapshot ล้วน)
  * GET ?date=YYYY-MM-DD   → รายละเอียดเช็คที่ปิดแล้วของวันนั้น + report
- * POST                   → {action:'start'|'expense'|'movement'}
+ * POST                   → {action:'start'|'expense'|'movement'|'count'}
+ *                          count = ยืนยันยอดนับแบบปิดตา (A6) — ก่อนนับ view ไม่มี cashSales/expectedCash
  * PUT                    → ปิดเช็ค: ส่งได้แค่ยอดนับจริง (+เหตุผลถ้าไม่ตรง)
  *
  * ═══ ความปลอดภัย ═══════════════════════════════════════════════
@@ -53,8 +57,12 @@ function mapError(err: unknown): NextResponse | null {
   if (err instanceof CashCheckNotFoundError) {
     return NextResponse.json({ error: err.message }, { status: 404 });
   }
-  if (err instanceof CashCheckCompletedError) {
-    return NextResponse.json({ error: err.message }, { status: 409 });
+  if (
+    err instanceof CashCheckCompletedError ||
+    err instanceof CashAlreadyCountedError ||
+    err instanceof CashCountMismatchError
+  ) {
+    return NextResponse.json({ error: (err as Error).message }, { status: 409 });
   }
   if (err instanceof CashReasonRequiredError || err instanceof OpeningCashRequiredError) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
@@ -109,6 +117,11 @@ const postSchema = z.discriminatedUnion("action", [
     amount: z.number().positive().max(10_000_000),
     reason: z.string().trim().min(1).max(255),
   }),
+  // A6 (demo-1226) — ยืนยันยอดนับ (ปิดตา) · ล็อกได้ครั้งเดียว
+  z.object({
+    action: z.literal("count"),
+    actualCash: z.number().min(0).max(10_000_000),
+  }),
 ]);
 
 export async function POST(req: NextRequest) {
@@ -133,7 +146,9 @@ export async function POST(req: NextRequest) {
         ? await startCashCheckForUser(userId, { openingCash: d.openingCash ?? null })
         : d.action === "expense"
           ? await addCashExpenseForUser(userId, d)
-          : await addCashMovementForUser(userId, OWNER_ACTOR, d);
+          : d.action === "count"
+            ? await countCashForUser(userId, OWNER_ACTOR, d)
+            : await addCashMovementForUser(userId, OWNER_ACTOR, d);
     return NextResponse.json({ data: withReport(view, await shopNameOf(userId)) });
   } catch (err) {
     const mapped = mapError(err);
