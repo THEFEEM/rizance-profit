@@ -370,7 +370,13 @@ export async function voidPosBill(
 
     await client.query("COMMIT");
 
-    return { billId, status: "voided" };
+    return {
+      billId,
+      status: "voided",
+      billNo: bill.bill_no,
+      total: bill.total_amount,
+      paymentMethod: bill.payment_method,
+    };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;

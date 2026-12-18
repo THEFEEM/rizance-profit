@@ -139,6 +139,12 @@ export const voidPosBillSchema = z.object({
     (v) => (typeof v === "string" ? v.trim() : v),
     z.string().min(1).max(200),
   ),
+  /**
+   * A1 (demo-1226) — PIN ผู้จัดการ ต้องส่งมาทุกครั้งที่ยกเลิกบิล
+   * optional ใน schema เพื่อให้ route ตอบ code ที่ชัด (manager_pin_required) แทน invalid_input
+   * รูปแบบ 6 หลักตรวจใน verifyPin (รูปแบบผิดก็นับเป็นการเดา 1 ครั้ง)
+   */
+  managerPin: z.string().max(32).optional(),
 });
 
 export type VoidPosBillBody = z.infer<typeof voidPosBillSchema>;

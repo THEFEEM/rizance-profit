@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { posErrorResponse, requirePosSessionAndPlan } from "@/lib/pos-auth";
+import { posErrorResponse, requireManagerUnlock, requirePosSessionAndPlan } from "@/lib/pos-auth";
 import { EXPORT_KINDS, buildSalesCsv, type ExportKind } from "@/lib/pos-export-queries";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -17,6 +17,11 @@ const MAX_RANGE_DAYS = 366;
 export async function GET(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
   if (userId instanceof NextResponse) return userId;
+
+  // A4/A5 (demo-1226) — ยอดสรุป (ยอดขาย · เงินสดรับ · แยกช่องทาง) = ข้อมูลผู้จัดการ
+  // พนักงานรู้ยอดเงินสดที่ระบบคาด = รู้ว่าหยิบเงินออกได้เท่าไรโดยปิดเงินสดยังตรง
+  const gate = await requireManagerUnlock(req, userId);
+  if (gate) return gate;
 
   const params = req.nextUrl.searchParams;
   const kind = (params.get("kind") ?? "daily") as ExportKind;
