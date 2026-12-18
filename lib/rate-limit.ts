@@ -88,6 +88,17 @@ export function clockRateLimitExceeded(req: NextRequest): number | null {
 }
 
 /**
+ * endpoint ที่เรียก OpenAI (แชท Rizq / สแกนสลิป) — 20 ครั้ง/นาที "ต่อผู้ใช้"
+ * กันสคริปต์ยิงถี่เผาค่า API · เป็นด่านเสริมจาก token budget (ซึ่งเป็นโควตารายเดือน)
+ * ⚠️ in-memory ต่อ serverless instance — ไม่ใช่ global limit
+ */
+const AI_USER_LIMIT = 20;
+
+export function aiRateLimitExceeded(userId: string): number | null {
+  return slidingWindowExceeded(`ai_user:${userId}`, AI_USER_LIMIT, 60_000);
+}
+
+/**
  * หน้าการ์ด voucher สาธารณะ /v/[token] — 60 ครั้ง/นาที ต่อ IP
  * token ยาว 129 bit เดาไม่ได้อยู่แล้ว ด่านนี้กัน scraping/spam view-log มากกว่า
  */

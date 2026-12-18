@@ -169,8 +169,9 @@ async function main(): Promise<void> {
     .split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
   const publicPaths = (mw.match(/const PUBLIC_PATHS = \[([\s\S]*?)\]/)?.[1] ?? "")
     .split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean);
-  check("S1 PUBLIC_PATHS ยัง 6 เส้นทางเดิม (/app ไม่ได้ถูกทำให้ public)",
-    publicPaths.length === 6 && !publicPaths.includes("/app"), publicPaths.join(" "));
+  // A-3.4: +/delete-account (Google Play web deletion) — ตั้งใจเพิ่มหนึ่งเส้นทาง
+  check("S1 PUBLIC_PATHS = 6 เดิม + /delete-account (/app ไม่ได้ถูกทำให้ public)",
+    publicPaths.length === 7 && publicPaths.includes("/delete-account") && !publicPaths.includes("/app"), publicPaths.join(" "));
 
   const page = readFileSync(join(ROOT, "app", "app", "page.tsx"), "utf8");
   check("S2 มีชั้นสำรอง app/app/page.tsx", page.length > 0);

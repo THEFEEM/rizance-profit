@@ -28,29 +28,32 @@ export type EntryRow = {
   paymentMethod?: PaymentMethod;
   createdAt: string;
   savingsGoalName?: string;
+  shopCategoryName?: string;
+  shopCategoryId?: string;
   /** บิล POS ที่ถูกยกเลิก (soft-void) — โชว์ขีดฆ่า ไม่นับยอด ห้ามลบ/แก้ */
   voided?: boolean;
 };
 
 function entryCategoryKey(e: EntryRow): string {
   const category =
-    e.category ?? (e.kind === "income" ? "storefront" : "expense_misc");
+    e.shopCategoryId ?? e.category ?? (e.kind === "income" ? "storefront" : "expense_misc");
   return `${e.kind}:${category}`;
 }
 
 function entryTitle(e: EntryRow, ledger: "shop" | "personal"): string {
-  const label =
+  const label = e.shopCategoryName ?? (
     ledger === "personal"
       ? e.kind === "income"
         ? personalIncomeLabel(e.category ?? "other_income")
         : personalExpenseLabel(e.category ?? "other_expense")
       : e.kind === "income"
         ? incomeCategoryLabel(e.category ?? "storefront")
-        : expenseCategoryLabel(e.category ?? "expense_misc");
+        : expenseCategoryLabel(e.category ?? "expense_misc"));
   return e.note ? `${label} · ${e.note}` : label;
 }
 
 function entryCategoryLabel(e: EntryRow, ledger: "shop" | "personal"): string {
+  if (e.shopCategoryName) return e.shopCategoryName;
   if (ledger === "personal") {
     const base =
       e.kind === "income"

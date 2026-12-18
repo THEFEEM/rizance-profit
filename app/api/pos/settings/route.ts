@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { posErrorResponse, requirePosSessionAndPlan } from "@/lib/pos-auth";
+import { posErrorResponse, requireManagerUnlock, requirePosSessionAndPlan } from "@/lib/pos-auth";
 import { getPosShopSettings, upsertPosShopSettings } from "@/lib/pos-settings-queries";
 
 /**
@@ -86,6 +86,15 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ data: settings });
 }
 
+/**
+ * A2 (demo-1226) — ฟิลด์ที่กำหนดว่า "เงินลูกค้าเข้าบัญชีใคร" / "ยกเลิกบิลย้อนได้ถึงเมื่อไร"
+ * แก้ได้เฉพาะตอนโหมดผู้จัดการปลดล็อก (คุกกี้ที่เซิร์ฟเวอร์เซ็น)
+ *   promptpayId · shopQrUrl · shopQrNote  → เปลี่ยนปลายทางเงินโอน
+ *   dayCutoffHour                          → เลื่อนหน้าต่างยกเลิกบิล (voidPosBill ใช้ค่านี้)
+ * ฟิลด์อื่น (เช่น เปิด/ปิดรับออเดอร์) พนักงานยังกดได้ตามเดิม
+ */
+const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour"] as const;
+
 export async function PATCH(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
   if (userId instanceof NextResponse) return userId;
@@ -100,6 +109,12 @@ export async function PATCH(req: NextRequest) {
   const parsed = updateSettingsSchema.safeParse(body);
   if (!parsed.success) {
     return posErrorResponse("invalid_input", 400);
+  }
+
+  const data = parsed.data as Record<string, unknown>;
+  if (MANAGER_ONLY_FIELDS.some((k) => data[k] !== undefined)) {
+    const gate = await requireManagerUnlock(req, userId);
+    if (gate) return gate;
   }
 
   /**

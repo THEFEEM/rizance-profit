@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LogOut, Pencil } from "lucide-react";
+import { LogOut, Pencil, Trash2 } from "lucide-react";
 import { ProfileModeSection } from "@/components/profile/ProfileModeSection";
 import { SubscriptionProfileSection } from "@/components/profile/SubscriptionProfileSection";
 import { ClearDataModal } from "@/components/settings/ClearDataModal";
@@ -304,6 +305,15 @@ export function ProfilePageContent({
           {!logoutBusy && <LogOut className="h-4 w-4" strokeWidth={2} aria-hidden />}
           {logoutBusy ? "กำลังออก…" : "ออกจากระบบ"}
         </button>
+
+        {/* A-3.4 · ทางเข้าลบบัญชี — แยกเป็นหน้าของตัวเอง (มีขั้นยืนยันหลายชั้น) ไม่ใช่ปุ่มลบทันที */}
+        <Link
+          href="/profile/delete"
+          className="tap-target flex min-h-12 w-full items-center justify-center gap-2 rounded-[14px] text-sm font-medium text-rz-red/80 underline-offset-4 active:underline"
+        >
+          <Trash2 className="h-4 w-4" strokeWidth={2} aria-hidden />
+          ลบบัญชี
+        </Link>
 
         <ClearDataModal
           open={showClearModal}

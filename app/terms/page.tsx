@@ -156,8 +156,11 @@ export default function TermsPage() {
           และกู้คืนไม่ได้ แต่ <strong>ไม่ใช่การปิดบัญชี</strong> — บัญชีและอีเมลของคุณยังคงอยู่
         </p>
         <p>
-          <strong>ปิดบัญชีถาวร:</strong> ปัจจุบัน<strong>ยังไม่มีปุ่มปิดบัญชีในแอป</strong>{" "}
-          — ส่งคำขอมาที่{" "}
+          <strong>ปิดบัญชีถาวร:</strong> ไปที่ <strong>โปรไฟล์ → ลบบัญชี</strong> หรือดูช่องทางส่งคำขอที่{" "}
+          <Link href="/delete-account" className="text-rz-green underline">
+            www.rizance.com/delete-account
+          </Link>{" "}
+          · หากเข้าสู่ระบบไม่ได้ ส่งคำขอมาที่{" "}
           <a href="mailto:lutfee7890@gmail.com" className="text-rz-green underline">
             lutfee7890@gmail.com
           </a>{" "}

@@ -46,6 +46,8 @@ export async function RegularToday({ user }: { user: User }) {
       amount: i.amount,
       note: i.note,
       category: i.category,
+      shopCategoryName: i.shopCategoryName,
+      shopCategoryId: i.shopCategoryId,
       paymentMethod: i.paymentMethod as PaymentMethod | undefined,
       createdAt: i.createdAt,
       // บิล POS ที่ยกเลิก — โชว์ขีดฆ่าพร้อมป้าย ไม่นับยอด (สอดคล้อง summary ที่กรองแล้ว)
@@ -57,6 +59,8 @@ export async function RegularToday({ user }: { user: User }) {
       amount: e.amount,
       note: e.note,
       category: e.category,
+      shopCategoryName: e.shopCategoryName,
+      shopCategoryId: e.shopCategoryId,
       paymentMethod: (e.paymentMethod ?? "cash") as PaymentMethod,
       createdAt: e.createdAt,
     })),

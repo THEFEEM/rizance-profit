@@ -18,6 +18,9 @@ import {
   tokenQuotaExceededResponse,
 } from "@/lib/subscription-user";
 import { getCurrentUser } from "@/lib/session";
+import { AI_SCAN_UNAVAILABLE_MESSAGE, checkImageInput } from "@/lib/ai/input-limits";
+import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
+import { aiRateLimitExceeded } from "@/lib/rate-limit";
 import type { PaymentMethod } from "@/types";
 
 const UNCLEAR_SLIP_MESSAGE =
@@ -57,6 +60,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
   }
 
+  const inputViolation = checkImageInput({ imageBase64, caption });
+  if (inputViolation) return aiInputErrorResponse(inputViolation);
+
+  const retryAfter = aiRateLimitExceeded(user.id);
+  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
+
   const activePlan = await getActiveSubscriptionPlan(user.id);
   const scope = resolveTokenScope("regular", activePlan);
   const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
@@ -89,6 +98,14 @@ export async function POST(req: NextRequest) {
       scanCaption,
     );
 
+    if (receiptResult.unavailable) {
+      const aiMsg = await insertChatMessage(user.id, {
+        role: "assistant",
+        content: AI_SCAN_UNAVAILABLE_MESSAGE,
+      });
+      return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+    }
+
     if (receiptResult.items.length >= 2) {
       const cardData = buildReceiptCardData(receiptResult, today());
       const aiMsg = await insertChatMessage(user.id, {
@@ -109,10 +126,10 @@ export async function POST(req: NextRequest) {
     scanCaption,
   );
 
-  if (result.amount == null || result.confidence === "low") {
+  if (result.unavailable || result.amount == null || result.confidence === "low") {
     const aiMsg = await insertChatMessage(user.id, {
       role: "assistant",
-      content: UNCLEAR_SLIP_MESSAGE,
+      content: result.unavailable ? AI_SCAN_UNAVAILABLE_MESSAGE : UNCLEAR_SLIP_MESSAGE,
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }

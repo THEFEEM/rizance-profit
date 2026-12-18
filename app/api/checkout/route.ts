@@ -57,7 +57,7 @@ function checkoutSessionParams(
         quantity: 1,
       },
     ],
-    success_url: `${appUrl()}/pricing?success=true`,
+    success_url: `${appUrl()}/pricing?success=true&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${appUrl()}/pricing?canceled=true`,
     metadata: {
       userId: user.id,

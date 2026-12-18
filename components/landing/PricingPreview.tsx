@@ -56,7 +56,7 @@ export async function PricingPreview() {
                   isLoggedIn={isLoggedIn}
                   className={`w-full ${p.highlight ? btnPrimary : btnGhost}`}
                 >
-                  เลือกแพ็กเกจนี้
+                  {p.key === "free" ? "เริ่มใช้ฟรี" : p.key === "event_pass" ? `ซื้อ 7 วัน · ${p.price}` : `สมัครรายเดือน · ${p.price}/เดือน`}
                 </PlanButton>
               </div>
             </Reveal>

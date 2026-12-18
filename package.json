@@ -44,6 +44,8 @@
     "test:shop-capital-journal": "npx tsx scripts/test-shop-capital-journal.ts",
     "test:oauth-security": "npx tsx scripts/test-oauth-security.ts",
     "test:account-deletion": "npx tsx scripts/test-account-deletion-foundation.ts",
+    "test:account-deletion-flow": "npx tsx scripts/test-account-deletion-flow.ts",
+    "test:account-deletion-flow-db": "npx tsx scripts/test-account-deletion-flow-db.ts",
     "test:twa-foundation": "npx tsx scripts/test-twa-foundation.ts",
     "test:app-entry": "npx tsx scripts/test-app-entry.ts",
     "test:session-cookie": "npx tsx scripts/test-session-cookie.ts",
@@ -51,6 +53,8 @@
     "test:pos-handoff": "npx tsx scripts/test-pos-handoff.ts",
     "test:mode-consolidation": "npx tsx scripts/test-mode-consolidation.ts",
     "test:pos-handoff-db": "npx tsx scripts/test-pos-handoff-db.ts",
+    "test:openai": "npx tsx --tsconfig scripts/tsconfig.ai-tests.json scripts/test-openai-integration.ts",
+    "smoke:openai": "npx tsx --tsconfig scripts/tsconfig.ai-tests.json scripts/smoke-openai.ts",
     "verify:migrations-0036-0037": "node scripts/verify-migrations-0036-0037.mjs"
   },
   "dependencies": {

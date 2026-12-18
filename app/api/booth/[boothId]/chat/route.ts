@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkChatText, checkImageInput } from "@/lib/ai/input-limits";
+import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
+import { aiRateLimitExceeded } from "@/lib/rate-limit";
 import {
   formatBoothSummaryAnswer,
   parseBoothUserMessage,
@@ -176,6 +179,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
   };
 
   if (typeof imageBase64 === "string" && imageBase64.trim() !== "") {
+    const inputViolation = checkImageInput({ imageBase64, caption });
+    if (inputViolation) return aiInputErrorResponse(inputViolation);
+
+    const retryAfter = aiRateLimitExceeded(user.id);
+    if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
+
     const activePlan = await getActiveSubscriptionPlan(user.id);
     const scope = resolveTokenScope("booth", activePlan, boothId);
     const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
@@ -198,6 +207,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   const trimmed = text.trim();
+
+  const tooLong = checkChatText(trimmed);
+  if (tooLong) return aiInputErrorResponse(tooLong);
+
+  const retryAfter = aiRateLimitExceeded(user.id);
+  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
 
   await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
 

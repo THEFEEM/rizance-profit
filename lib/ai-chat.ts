@@ -1,13 +1,14 @@
 import "server-only";
 
-import OpenAI from "openai";
+import type { FunctionTool } from "openai/resources/responses/responses";
+import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
 } from "@/lib/expense-categories";
 
-export const CHAT_PARSE_MODEL = "gpt-4.1-mini";
+// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
 
 export type ParsedEntry = {
   kind: "income" | "expense" | null;
@@ -39,12 +40,6 @@ function emptyParsed(reply: string, error = false): ParsedEntry {
     reply,
     error,
   };
-}
-
-function getClient(): OpenAI | null {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return null;
-  return new OpenAI({ apiKey });
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -95,90 +90,81 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedEntry {
   };
 }
 
-function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
+function buildTools(todayDate: string): FunctionTool[] {
   const incomeList = INCOME_CATEGORIES.map((c) => `${c.key} (${c.label})`).join(", ");
   const expenseList = EXPENSE_CATEGORIES.map((c) => `${c.key} (${c.label})`).join(", ");
 
   return [
-    {
-      type: "function",
-      function: {
-        name: "record_entry",
-        description:
-          "บันทึกรายรับหรือรายจ่ายเมื่อผู้ใช้บอกว่าซื้อ จ่าย ขาย หรือได้เงิน พร้อมจำนวนเงิน",
-        parameters: {
-          type: "object",
-          properties: {
-            kind: {
-              type: ["string", "null"],
-              enum: ["income", "expense", null],
-              description: "income=รายรับ(ขาย/ได้เงิน), expense=รายจ่าย(ซื้อ/จ่าย)",
-            },
-            amount: {
-              type: ["number", "null"],
-              description: "จำนวนเงินตัวเลขล้วน",
-            },
-            category: {
-              type: ["string", "null"],
-              description:
-                `ถ้า income เลือก key จาก: ${incomeList}\n` +
-                `ถ้า expense เลือก key จาก: ${expenseList}\n` +
-                "ถ้าผู้ใช้ระบุหมวดมาด้วย (เช่น 'ค่าไฟ สาธารณูปโภค', 'กาแฟ วัตถุดิบ') ให้ใช้ key ที่ตรงกับที่ผู้ใช้บอกก่อน",
-            },
-            payment_method: {
-              type: ["string", "null"],
-              enum: ["cash", "transfer", null],
-            },
-            note: {
-              type: ["string", "null"],
-              description: "รายละเอียดสั้นๆ เช่นชื่อสินค้า",
-            },
-            entry_date: {
-              type: ["string", "null"],
-              description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
-            },
-            confidence: {
-              type: "string",
-              enum: ["low", "medium", "high"],
-            },
-            reply: {
-              type: ["string", "null"],
-              description:
-                "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
-            },
+    functionTool(
+      "record_entry",
+      "บันทึกรายรับหรือรายจ่ายเมื่อผู้ใช้บอกว่าซื้อ จ่าย ขาย หรือได้เงิน พร้อมจำนวนเงิน",
+      {
+        type: "object",
+        properties: {
+          kind: {
+            type: ["string", "null"],
+            enum: ["income", "expense", null],
+            description: "income=รายรับ(ขาย/ได้เงิน), expense=รายจ่าย(ซื้อ/จ่าย)",
           },
-          required: ["kind", "amount", "confidence"],
-          additionalProperties: false,
-        },
-      },
-    },
-    {
-      type: "function",
-      function: {
-        name: "get_financial_summary",
-        description:
-          "ดึงข้อมูลสรุปการเงินเมื่อผู้ใช้ถามเกี่ยวกับกำไร รายรับ รายจ่าย เงินคงเหลือ หรือสถานะการเงิน",
-        parameters: {
-          type: "object",
-          properties: {
-            period: {
-              type: "string",
-              enum: ["today", "month", "last_7", "last_30", "all"],
-              description:
-                "ช่วงเวลา: today=วันนี้, month=เดือนนี้, last_7=7วัน, last_30=30วัน, all=ทั้งหมด",
-            },
-            metric: {
-              type: "string",
-              enum: ["summary", "on_hand", "category"],
-              description:
-                "summary=กำไร/รายรับ/รายจ่าย, on_hand=เงินคงเหลือ, category=แยกตามหมวด",
-            },
+          amount: {
+            type: ["number", "null"],
+            description: "จำนวนเงินตัวเลขล้วน",
           },
-          required: ["period", "metric"],
-          additionalProperties: false,
+          category: {
+            type: ["string", "null"],
+            description:
+              `ถ้า income เลือก key จาก: ${incomeList}\n` +
+              `ถ้า expense เลือก key จาก: ${expenseList}\n` +
+              "ถ้าผู้ใช้ระบุหมวดมาด้วย (เช่น 'ค่าไฟ สาธารณูปโภค', 'กาแฟ วัตถุดิบ') ให้ใช้ key ที่ตรงกับที่ผู้ใช้บอกก่อน",
+          },
+          payment_method: {
+            type: ["string", "null"],
+            enum: ["cash", "transfer", null],
+          },
+          note: {
+            type: ["string", "null"],
+            description: "รายละเอียดสั้นๆ เช่นชื่อสินค้า",
+          },
+          entry_date: {
+            type: ["string", "null"],
+            description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
+          },
+          confidence: {
+            type: "string",
+            enum: ["low", "medium", "high"],
+          },
+          reply: {
+            type: ["string", "null"],
+            description:
+              "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
+          },
         },
+        required: ["kind", "amount", "confidence"],
+        additionalProperties: false,
       },
-    },
+    ),
+    functionTool(
+      "get_financial_summary",
+      "ดึงข้อมูลสรุปการเงินเมื่อผู้ใช้ถามเกี่ยวกับกำไร รายรับ รายจ่าย เงินคงเหลือ หรือสถานะการเงิน",
+      {
+        type: "object",
+        properties: {
+          period: {
+            type: "string",
+            description:
+              "ช่วงเวลา: today=วันนี้, month=เดือนนี้, last_7=7วัน, last_30=30วัน, all=ทั้งหมด หากระบุชื่อเดือนใช้ YYYY-MM ปี ค.ศ. เช่น กันยายน 2569 = 2026-09 ถ้าไม่ระบุปีใช้ปีของวันนี้ หลายเดือนที่ต้องเปรียบเทียบให้ใช้ unsupported",
+          },
+          metric: {
+            type: "string",
+            enum: ["summary", "on_hand", "category", "food_cost", "business_advice"],
+            description:
+              "summary=สรุป, on_hand=เงินคงเหลือ, category=แยกหมวด, food_cost=ฟู้ดคอสต์หรือต้นทุนอาหาร, business_advice=วิเคราะห์หรือสนทนาต่อเรื่องโปรโมชัน การตลาด หรือแผนธุรกิจ",
+          },
+        },
+        required: ["period", "metric"],
+        additionalProperties: false,
+      },
+    ),
   ];
 }
 
@@ -197,67 +183,65 @@ function buildPrompt(text: string, todayDate: string): string {
   );
 }
 
-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
-  try {
-    return JSON.parse(argumentsJson) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
 export async function parseUserMessage(
   text: string,
   todayDate: string,
+  shop?: { name: string; history: { role: "assistant" | "user"; content: string }[] },
 ): Promise<RizqAction> {
-  const client = getClient();
-  if (!client) {
-    return { type: "error", reply: "Rizq ยังไม่พร้อม" };
-  }
+  const result = await callOpenAI("chat_parse", {
+    instructions: "คุณเป็น Rizq ผู้ช่วยเจ้าของกิจการ ใช้ชื่อร้านและบทสนทนาเป็นบริบท ไม่ถามสิ่งที่รู้แล้ว เมื่อข้อความตอบคำถามก่อนหน้าให้ดำเนินเรื่องเดิมต่อ ถาม Food Cost ให้เลือก food_cost คำปรึกษาเรื่องส่วนลดหรือคำตอบต่อเนื่องให้เลือก business_advice ใช้ช่วงก่อนหน้าถ้าเกี่ยวข้อง มิฉะนั้นใช้ month เมื่อไม่ได้ระบุ ห้ามใช้ตัวเลขสมมติหรือประวัติแชทสร้างรายการบัญชี บันทึกเฉพาะธุรกรรมที่เกิดขึ้นแล้วในข้อความล่าสุด",
+    input: shop ? [
+      { role: "user", content: "ชื่อกิจการในบัญชี: " + shop.name },
+      ...shop.history,
+      { role: "user", content: buildPrompt(text, todayDate) },
+    ] : buildPrompt(text, todayDate),
+    tools: buildTools(todayDate),
+    toolChoice: "auto",
+  });
 
-  try {
-    const completion = await client.chat.completions.create({
-      model: CHAT_PARSE_MODEL,
-      tools: buildTools(todayDate),
-      tool_choice: "auto",
-      messages: [{ role: "user", content: buildPrompt(text, todayDate) }],
-    });
-
-    const message = completion.choices[0]?.message;
-    const toolCalls = message?.tool_calls;
-
-    if (toolCalls && toolCalls.length > 0) {
-      const call = toolCalls[0];
-      if (call.type === "function") {
-        const out = parseToolArgs(call.function.arguments);
-
-        if (call.function.name === "get_financial_summary") {
-          const period = typeof out.period === "string" ? out.period : "month";
-          const metric = typeof out.metric === "string" ? out.metric : "summary";
-          return { type: "query", period, metric };
-        }
-
-        if (call.function.name === "record_entry") {
-          const entry = parseRecordArgs(out);
-          if (entry.reply) {
-            return { type: "reply", reply: entry.reply };
-          }
-          return { type: "record", entry };
-        }
-      }
-    }
-
-    const replyText = message?.content?.trim();
-    if (replyText) {
-      return { type: "reply", reply: replyText };
-    }
-
+  if (!result.ok) {
     return {
-      type: "reply",
-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ซื้อกาแฟ 100'",
+      type: "error",
+      reply:
+        result.error.kind === "not_configured"
+          ? "Rizq ยังไม่พร้อม"
+          : "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง",
     };
-  } catch {
-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
   }
+
+  const call = result.functionCall;
+  if (call) {
+    const out = call.args;
+
+    if (call.name === "get_financial_summary") {
+      const period = out.period;
+      if (typeof period !== "string" || !/^(today|month|last_7|last_30|all|[12]\d{3}-(0[1-9]|1[0-2]))$/.test(period)) {
+        return { type: "reply", reply: "กรุณาระบุช่วงเวลาเดียว เช่น กันยายน 2569" };
+      }
+      const metric = typeof out.metric === "string" ? out.metric : "summary";
+      return { type: "query", period, metric };
+    }
+
+    if (call.name === "record_entry") {
+      // Never allow a historical amount or a hypothetical scenario to be posted
+      // solely on the strength of a contextual classification.
+      if (shop?.history.length) return parseUserMessage(text, todayDate);
+      const entry = parseRecordArgs(out);
+      if (entry.reply) {
+        return { type: "reply", reply: entry.reply };
+      }
+      return { type: "record", entry };
+    }
+  }
+
+  if (result.text) {
+    return { type: "reply", reply: result.text };
+  }
+
+  return {
+    type: "reply",
+    reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ซื้อกาแฟ 100'",
+  };
 }
 
 /** @deprecated Use parseUserMessage — kept for callers still on ParsedEntry shape. */

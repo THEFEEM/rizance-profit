@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkChatText } from "@/lib/ai/input-limits";
+import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
+import { aiRateLimitExceeded } from "@/lib/rate-limit";
 import { parseUserMessage, type ParsedEntry } from "@/lib/ai-chat";
 import {
   categoryLabelOf,
   insertChatMessage,
+  recentShopConversation,
   type ChatCardData,
 } from "@/lib/chat-queries";
 import {
@@ -21,6 +25,8 @@ import {
   tokenQuotaExceededResponse,
 } from "@/lib/subscription-user";
 import { getCurrentUser } from "@/lib/session";
+import { callOpenAI } from "@/lib/ai/openai-client";
+import { freePreviewReply } from "@/lib/free-preview-reply";
 import type { PaymentMethod } from "@/types";
 
 async function replyAssistant(
@@ -136,6 +142,18 @@ export async function POST(req: NextRequest) {
 
   const trimmed = text.trim();
 
+  const tooLong = checkChatText(trimmed);
+  if (tooLong) return aiInputErrorResponse(tooLong);
+
+  const retryAfter = aiRateLimitExceeded(user.id);
+  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
+
+  if (process.env.RIZQ_FREE_PREVIEW === "1") {
+    await insertChatMessage(user.id, { role: "user", content: trimmed });
+    return replyAssistant(user.id, await freePreviewReply(user.id, trimmed));
+  }
+
+  const history = await recentShopConversation(user.id);
   await insertChatMessage(user.id, { role: "user", content: trimmed });
 
   const activePlan = await getActiveSubscriptionPlan(user.id);
@@ -145,7 +163,7 @@ export async function POST(req: NextRequest) {
     return tokenQuotaExceededResponse(check);
   }
 
-  const action = await parseUserMessage(trimmed, today());
+  const action = await parseUserMessage(trimmed, today(), { name: user.shopName ?? "", history });
 
   switch (action.type) {
     case "error":
@@ -164,6 +182,16 @@ export async function POST(req: NextRequest) {
         action.metric,
       );
       const answer = formatFinancialAnswer(context, action.period);
+      if (action.metric === "business_advice") {
+        const advice = await callOpenAI("analysis", {
+          instructions: "คุณคือ Rizq ที่ปรึกษาร้าน ตอบภาษาไทยสั้นและเจาะจง ใช้ชื่อกิจการจากระบบและสนทนาต่อจากคำถามก่อนหน้า ยอดตามหมวดคือรายการบัญชี จำนวนรายการไม่ใช่จำนวนลูกค้าหรือออเดอร์ ใช้เฉพาะข้อมูลที่ให้ อ้างช่วงเวลาข้างยอดเงินจริง แยกสมมติฐานออกจากข้อเท็จจริง สำหรับโปรโมชัน ให้เสนอหนึ่งแนวทางที่สัมพันธ์กับช่องทางขาย ระบุข้อมูลที่ต้องรู้เพื่อตั้งส่วนลด เช่น ราคาขายและต้นทุนต่อชุด ห้ามแต่งต้นทุนหรือรับรองกำไร ถามต่อเฉพาะสิ่งที่ยังขาดหนึ่งคำถาม",
+          input: [
+            ...history,
+            { role: "user", content: JSON.stringify({ shop: user.shopName, ledger: answer, question: trimmed }) },
+          ],
+        });
+        return replyAssistant(user.id, advice.ok && advice.text ? advice.text : "ยังสร้างคำแนะนำเฉพาะร้านไม่ได้ในขณะนี้ครับ ลองส่งคำถามอีกครั้ง");
+      }
       return replyAssistant(user.id, answer);
     }
   }

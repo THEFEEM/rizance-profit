@@ -1,13 +1,14 @@
 import "server-only";
 
-import OpenAI from "openai";
+import type { FunctionTool, ResponseInputContent } from "openai/resources/responses/responses";
+import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
 } from "@/lib/expense-categories";
 
-export const SLIP_SCAN_MODEL = "gpt-4.1-mini";
+// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
 
 export type SlipScanResult = {
   amount: number | null;
@@ -16,6 +17,8 @@ export type SlipScanResult = {
   category: string | null;
   merchantName: string | null;
   confidence: "low" | "medium" | "high";
+  /** true = เรียก AI ไม่สำเร็จ (ไม่ได้ตั้งค่า / key ผิด / upstream ล่ม) — ไม่ใช่ "อ่านไม่ชัด" */
+  unavailable?: true;
 };
 
 function emptySlipScanResult(): SlipScanResult {
@@ -29,65 +32,46 @@ function emptySlipScanResult(): SlipScanResult {
   };
 }
 
-function getClient(): OpenAI | null {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return null;
-  return new OpenAI({ apiKey });
-}
-
 function isValidDateString(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
-function buildExtractSlipTool(
-  categoryList: string,
-): OpenAI.Chat.Completions.ChatCompletionTool {
-  return {
-    type: "function",
-    function: {
-      name: "extract_slip",
-      description: "Extract structured payment slip or receipt fields",
-      parameters: {
-        type: "object",
-        properties: {
-          amount: {
-            type: ["number", "null"],
-            description: "จำนวนเงินเป็นตัวเลขล้วน",
-          },
-          entry_date: {
-            type: ["string", "null"],
-            description: "วันที่รูปแบบ YYYY-MM-DD (ค.ศ.)",
-          },
-          payment_method: {
-            type: ["string", "null"],
-            enum: ["cash", "transfer", null],
-          },
-          category: {
-            type: ["string", "null"],
-            description: `เลือก key จากรายการนี้เท่านั้น: ${categoryList}`,
-          },
-          merchant_name: {
-            type: ["string", "null"],
-            description: "ชื่อร้าน ผู้รับเงิน หรือคู่รายการที่เห็นในภาพ",
-          },
-          confidence: {
-            type: "string",
-            enum: ["low", "medium", "high"],
-          },
+function buildExtractSlipTool(categoryList: string): FunctionTool {
+  return functionTool(
+    "extract_slip",
+    "Extract structured payment slip or receipt fields",
+    {
+      type: "object",
+      properties: {
+        amount: {
+          type: ["number", "null"],
+          description: "จำนวนเงินเป็นตัวเลขล้วน",
         },
-        required: ["amount", "confidence"],
-        additionalProperties: false,
+        entry_date: {
+          type: ["string", "null"],
+          description: "วันที่รูปแบบ YYYY-MM-DD (ค.ศ.)",
+        },
+        payment_method: {
+          type: ["string", "null"],
+          enum: ["cash", "transfer", null],
+        },
+        category: {
+          type: ["string", "null"],
+          description: `เลือก key จากรายการนี้เท่านั้น: ${categoryList}`,
+        },
+        merchant_name: {
+          type: ["string", "null"],
+          description: "ชื่อร้าน ผู้รับเงิน หรือคู่รายการที่เห็นในภาพ",
+        },
+        confidence: {
+          type: "string",
+          enum: ["low", "medium", "high"],
+        },
       },
+      required: ["amount", "confidence"],
+      additionalProperties: false,
     },
-  };
-}
-
-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
-  try {
-    return JSON.parse(argumentsJson) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
+  );
 }
 
 export async function scanSlip(
@@ -97,9 +81,6 @@ export async function scanSlip(
   slipType: "transfer" | "receipt",
   caption?: string,
 ): Promise<SlipScanResult> {
-  const client = getClient();
-  if (!client) return emptySlipScanResult();
-
   const categories = kind === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
   const categoryList = categories.map((c) => `${c.key} (${c.label})`).join(", ");
   const validKeys = new Set<string>(categories.map((c) => c.key));
@@ -114,48 +95,45 @@ export async function scanSlip(
         "ถ้าผู้ใช้พูดว่า 'วัตถุดิบ' หมายถึง materials เสมอ"
       : "";
 
+  const result = await callOpenAI("slip_scan", {
+    input: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text:
+              `${anchor}\n` +
+              "ดึงข้อมูลตามที่เห็นจริงเท่านั้น ถ้าอ่านไม่ออกให้ใส่ null และห้ามเดา\n" +
+              `kind ปัจจุบันคือ ${kind}\n` +
+              `หมวดหมู่เลือก key จากรายการนี้เท่านั้น: ${categoryList}\n` +
+              "ให้ confidence ตามความชัดและความแน่ใจของข้อมูลในภาพ\n" +
+              THAI_BE_DATE_PROMPT +
+              captionHint,
+          },
+          {
+            type: "input_image",
+            image_url: `data:${mediaType};base64,${imageBase64}`,
+            detail: "auto",
+          },
+        ],
+      },
+    ],
+    tools: [buildExtractSlipTool(categoryList)],
+    toolChoice: { type: "function", name: "extract_slip" },
+  });
+
+  if (!result.ok) {
+    return { ...emptySlipScanResult(), unavailable: true };
+  }
+
+  const call = result.functionCall;
+  if (!call || call.name !== "extract_slip") {
+    return emptySlipScanResult();
+  }
+
   try {
-    const completion = await client.chat.completions.create({
-      model: SLIP_SCAN_MODEL,
-      tools: [buildExtractSlipTool(categoryList)],
-      tool_choice: { type: "function", function: { name: "extract_slip" } },
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text:
-                `${anchor}\n` +
-                "ดึงข้อมูลตามที่เห็นจริงเท่านั้น ถ้าอ่านไม่ออกให้ใส่ null และห้ามเดา\n" +
-                `kind ปัจจุบันคือ ${kind}\n` +
-                `หมวดหมู่เลือก key จากรายการนี้เท่านั้น: ${categoryList}\n` +
-                "ให้ confidence ตามความชัดและความแน่ใจของข้อมูลในภาพ\n" +
-                THAI_BE_DATE_PROMPT +
-                captionHint,
-            },
-            {
-              type: "image_url",
-              image_url: {
-                url: `data:${mediaType};base64,${imageBase64}`,
-              },
-            },
-          ],
-        },
-      ],
-    });
-
-    const toolCalls = completion.choices[0]?.message?.tool_calls;
-    if (!toolCalls || toolCalls.length === 0) {
-      return emptySlipScanResult();
-    }
-
-    const call = toolCalls[0];
-    if (call.type !== "function") {
-      return emptySlipScanResult();
-    }
-
-    const out = parseToolArgs(call.function.arguments);
+    const out = call.args;
 
     const category =
       typeof out.category === "string" && validKeys.has(out.category)
@@ -206,76 +184,74 @@ export type ReceiptScanResult = {
   totalAmount: number | null;
   items: ReceiptLineScan[];
   confidence: "low" | "medium" | "high";
+  /** true = เรียก AI ไม่สำเร็จ — ผู้เรียกไม่ควร fallback ไปสแกนซ้ำ */
+  unavailable?: true;
 };
 
-const EXTRACT_RECEIPT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "extract_receipt_items",
-    description:
-      "แยกรายการสินค้าทุกบรรทัดจากใบเสร็จ พร้อมราคาและหมวดหมู่แต่ละรายการ",
-    parameters: {
-      type: "object",
-      properties: {
-        merchantName: {
-          type: ["string", "null"],
-          description: "ชื่อร้านค้า",
-        },
-        entryDate: {
-          type: ["string", "null"],
-          description: "วันที่บนใบเสร็จ format YYYY-MM-DD (แปลง พ.ศ. → ค.ศ.)",
-        },
-        paymentMethod: {
-          type: ["string", "null"],
-          enum: ["cash", "transfer", null],
-          description: "ช่องทางชำระเงิน",
-        },
-        totalAmount: {
-          type: ["number", "null"],
-          description: "ยอดรวมทั้งหมดบนใบเสร็จ (ไม่ใช่ sum รายการ)",
-        },
+const EXTRACT_RECEIPT_TOOL: FunctionTool = functionTool(
+  "extract_receipt_items",
+  "แยกรายการสินค้าทุกบรรทัดจากใบเสร็จ พร้อมราคาและหมวดหมู่แต่ละรายการ",
+  {
+    type: "object",
+    properties: {
+      merchantName: {
+        type: ["string", "null"],
+        description: "ชื่อร้านค้า",
+      },
+      entryDate: {
+        type: ["string", "null"],
+        description: "วันที่บนใบเสร็จ format YYYY-MM-DD (แปลง พ.ศ. → ค.ศ.)",
+      },
+      paymentMethod: {
+        type: ["string", "null"],
+        enum: ["cash", "transfer", null],
+        description: "ช่องทางชำระเงิน",
+      },
+      totalAmount: {
+        type: ["number", "null"],
+        description: "ยอดรวมทั้งหมดบนใบเสร็จ (ไม่ใช่ sum รายการ)",
+      },
+      items: {
+        type: "array",
+        description: "รายการสินค้าทุกบรรทัด (ไม่รวมแถวยอดรวม ภาษี ส่วนลด)",
         items: {
-          type: "array",
-          description: "รายการสินค้าทุกบรรทัด (ไม่รวมแถวยอดรวม ภาษี ส่วนลด)",
-          items: {
-            type: "object",
-            properties: {
-              note: {
-                type: "string",
-                description: "ชื่อรายการ เช่น 'ลองบัดเลปอนท์ 2 ถุง×115'",
-              },
-              amount: {
-                type: "number",
-                description: "ราคารายการนี้ (บวกเสมอ ไม่รวมยอดรวม)",
-              },
-              category: {
-                type: ["string", "null"],
-                description:
-                  "หมวดหมู่: materials=วัตถุดิบ, equipment=อุปกรณ์, " +
-                  "beverages=เครื่องดื่ม, packaging=บรรจุภัณฑ์, " +
-                  "utilities=สาธารณูปโภค, other=อื่นๆ",
-              },
-              confidence: {
-                type: "string",
-                enum: ["low", "medium", "high"],
-                description: "ความมั่นใจในการอ่านรายการนี้",
-              },
+          type: "object",
+          properties: {
+            note: {
+              type: "string",
+              description: "ชื่อรายการ เช่น 'ลองบัดเลปอนท์ 2 ถุง×115'",
             },
-            required: ["note", "amount", "confidence"],
-            additionalProperties: false,
+            amount: {
+              type: "number",
+              description: "ราคารายการนี้ (บวกเสมอ ไม่รวมยอดรวม)",
+            },
+            category: {
+              type: ["string", "null"],
+              description:
+                "หมวดหมู่: materials=วัตถุดิบ, equipment=อุปกรณ์, " +
+                "beverages=เครื่องดื่ม, packaging=บรรจุภัณฑ์, " +
+                "utilities=สาธารณูปโภค, other=อื่นๆ",
+            },
+            confidence: {
+              type: "string",
+              enum: ["low", "medium", "high"],
+              description: "ความมั่นใจในการอ่านรายการนี้",
+            },
           },
-        },
-        confidence: {
-          type: "string",
-          enum: ["low", "medium", "high"],
-          description: "ความมั่นใจรวมของใบเสร็จทั้งใบ",
+          required: ["note", "amount", "confidence"],
+          additionalProperties: false,
         },
       },
-      required: ["items", "confidence"],
-      additionalProperties: false,
+      confidence: {
+        type: "string",
+        enum: ["low", "medium", "high"],
+        description: "ความมั่นใจรวมของใบเสร็จทั้งใบ",
+      },
     },
+    required: ["items", "confidence"],
+    additionalProperties: false,
   },
-};
+);
 
 function emptyReceiptScanResult(): ReceiptScanResult {
   return {
@@ -294,9 +270,6 @@ export async function scanReceipt(
   kind: "income" | "expense",
   caption?: string,
 ): Promise<ReceiptScanResult> {
-  const client = getClient();
-  if (!client) return emptyReceiptScanResult();
-
   const systemPrompt = `คุณคือผู้ช่วยอ่านใบเสร็จสำหรับร้านค้าไทย
 ${THAI_BE_DATE_PROMPT}
 
@@ -308,50 +281,44 @@ ${THAI_BE_DATE_PROMPT}
 - category ใช้ภาษาอังกฤษ: materials, equipment, beverages, packaging, utilities, other
 - ถ้าไม่รู้ category → null`;
 
-  const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
+  const userContent: ResponseInputContent[] = [
     {
-      type: "image_url",
-      image_url: {
-        url: `data:${mediaType};base64,${imageBase64}`,
-        detail: "high",
-      },
+      type: "input_image",
+      image_url: `data:${mediaType};base64,${imageBase64}`,
+      detail: "high",
     },
   ];
 
   if (caption) {
     userContent.push({
-      type: "text",
+      type: "input_text",
       text: `หมายเหตุเพิ่มเติม: ${caption}`,
     });
   }
 
   userContent.push({
-    type: "text",
+    type: "input_text",
     text: `กรุณาแยกรายการจากใบเสร็จนี้ (ประเภท: ${kind === "expense" ? "รายจ่าย" : "รายรับ"})`,
   });
 
+  const result = await callOpenAI("receipt_scan", {
+    instructions: systemPrompt,
+    input: [{ role: "user", content: userContent }],
+    tools: [EXTRACT_RECEIPT_TOOL],
+    toolChoice: { type: "function", name: "extract_receipt_items" },
+  });
+
+  if (!result.ok) {
+    return { ...emptyReceiptScanResult(), unavailable: true };
+  }
+
+  const call = result.functionCall;
+  if (!call || call.name !== "extract_receipt_items") {
+    return emptyReceiptScanResult();
+  }
+
   try {
-    const response = await client.chat.completions.create({
-      model: SLIP_SCAN_MODEL,
-      max_tokens: 2000,
-      tools: [EXTRACT_RECEIPT_TOOL],
-      tool_choice: { type: "function", function: { name: "extract_receipt_items" } },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-    });
-
-    const toolCall = response.choices[0]?.message?.tool_calls?.[0];
-    if (
-      !toolCall ||
-      toolCall.type !== "function" ||
-      toolCall.function.name !== "extract_receipt_items"
-    ) {
-      throw new Error("scanReceipt: AI ไม่คืน tool call");
-    }
-
-    const raw = JSON.parse(toolCall.function.arguments) as {
+    const raw = call.args as {
       merchantName?: string | null;
       entryDate?: string | null;
       paymentMethod?: "cash" | "transfer" | null;

@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool, query } from "@/lib/db";
 import {
@@ -9,6 +10,7 @@ import {
 import {
   type AccountDeletionPrecheck,
   type DeletionExecutionResult,
+  type DeletionFlowFailureCode,
   type DeletionStatus,
   type PrecheckFinding,
   type PrecheckWarnCode,
@@ -102,24 +104,71 @@ export const PRE_DELETE_SEQUENCE: readonly PreDeleteStep[] = [
 // อีกห้าตระกูลมี userId อยู่ในคีย์ จึงกู้ด้วย prefix listing ได้ถ้าพลาด
 // แต่เก็บไว้ด้วยเพื่อให้ลบได้ตรงและนับจำนวนได้แม่น
 
-type UrlRow = { url: string | null };
+type UrlRow = { url: string | null; order_ref?: string };
+type StorageManifestReader = Pick<PoolClient, "query">;
+
+function storageOwnerPrefix(kind: StorageObjectKind, userId: string): string | undefined {
+  switch (kind) {
+    case "pos_product_image":
+    case "pos_combo_image": return `${userId}/`;
+    case "brand_logo": return `brand/${userId}/`;
+    case "voucher_hero": return `voucher/${userId}/`;
+    case "shop_qr": return `shop-qr/${userId}/`;
+  }
+}
+
+function storageBucketForKind(kind: StorageObjectKind): string | undefined {
+  switch (kind) {
+    case "pos_product_image":
+    case "pos_combo_image":
+    case "brand_logo":
+    case "voucher_hero": return posMenuBucket();
+    case "shop_qr":
+    case "order_slip":
+    case "order_chat": return posSlipBucket();
+  }
+}
+
+// Order rows disappear on account deletion. Bind the verified order object to
+// this request so cleanup can still verify it after the transaction commits.
+function orderObjectProof(requestId: string, userId: string, { bucket, key, kind }: StorageManifestEntry): Buffer {
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 16) throw new Error("account_deletion_signing_unavailable");
+  return createHmac("sha256", secret)
+    .update(JSON.stringify(["account-deletion-storage-v1", requestId, userId, bucket, key, kind]))
+    .digest();
+}
+
+function hasOrderObjectProof(entry: StorageManifestEntry, requestId: string, userId: string): boolean {
+  if (entry.kind !== "order_slip" && entry.kind !== "order_chat") return false;
+  if (typeof entry.orderProof !== "string" || !/^[0-9a-f]{64}$/.test(entry.orderProof)) return false;
+  return timingSafeEqual(Buffer.from(entry.orderProof, "hex"), orderObjectProof(requestId, userId, entry));
+}
 
 async function collectFromUrls(
-  client: PoolClient,
+  client: StorageManifestReader,
   sql: string,
   userId: string,
   bucket: string,
   kind: StorageObjectKind,
   out: StorageManifestEntry[],
-): Promise<void> {
+): Promise<number> {
   const { rows } = await client.query<UrlRow>(sql, [userId]);
+  const ownerPrefix = storageOwnerPrefix(kind, userId);
+  let rejected = 0;
   for (const row of rows) {
     if (!row.url) continue;
     const key = objectPathFromPublicUrl(bucket, row.url);
-    // key ที่ parse ไม่ได้ (เช่นถูกเปลี่ยนไปใช้ signed URL) จะถูกทิ้งที่นี่
-    // แล้วไปโผล่เป็น `rejected` ให้ผู้เรียกเห็น ไม่กลืนเงียบ
-    if (key !== null) out.push({ bucket, key, kind });
+    const prefix = ownerPrefix ?? (row.order_ref && (
+      kind === "order_chat" ? `chat/${row.order_ref}/` : `${row.order_ref}/`
+    ));
+    if (!prefix || !isSafeObjectKey(key) || !key.startsWith(prefix)) {
+      rejected++;
+      continue;
+    }
+    out.push({ bucket, key, kind });
   }
+  return rejected;
 }
 
 /**
@@ -127,27 +176,28 @@ async function collectFromUrls(
  * (snapshot สอดคล้องกัน และถูกบันทึกลงคำขอแบบ atomic)
  */
 export async function collectStorageManifest(
-  client: PoolClient,
+  client: StorageManifestReader,
   userId: string,
 ): Promise<{ entries: StorageManifestEntry[]; rejected: number }> {
   const menu = posMenuBucket();
   const slip = posSlipBucket();
   const raw: StorageManifestEntry[] = [];
+  let rejected = 0;
 
-  await collectFromUrls(client,
+  rejected += await collectFromUrls(client,
     `SELECT image_url AS url FROM pos_products WHERE user_id = $1 AND image_url IS NOT NULL`,
     userId, menu, "pos_product_image", raw);
 
-  await collectFromUrls(client,
+  rejected += await collectFromUrls(client,
     `SELECT image_url AS url FROM pos_combos WHERE user_id = $1 AND image_url IS NOT NULL`,
     userId, menu, "pos_combo_image", raw);
 
-  await collectFromUrls(client,
+  rejected += await collectFromUrls(client,
     `SELECT brand_logo_url AS url FROM pos_shop_settings WHERE user_id = $1 AND brand_logo_url IS NOT NULL`,
     userId, menu, "brand_logo", raw);
 
   // hero image ของ voucher ไม่มีคอลัมน์ของตัวเอง — อยู่ใน JSONB (0094:60)
-  await collectFromUrls(client,
+  rejected += await collectFromUrls(client,
     `SELECT design_config->>'heroImageUrl' AS url
        FROM pos_voucher_campaigns
       WHERE user_id = $1 AND design_config->>'heroImageUrl' IS NOT NULL`,
@@ -155,24 +205,26 @@ export async function collectStorageManifest(
 
   // ⚠️ shop QR อยู่ใน bucket pos-slips ไม่ใช่ pos-menu แม้คอมเมนต์ใน
   //    0066_pos_shop_qr.sql:15 จะบอกว่า "bucket เดิม" — โค้ดจริงใช้ posSlipBucket()
-  await collectFromUrls(client,
+  rejected += await collectFromUrls(client,
     `SELECT shop_qr_url AS url FROM pos_shop_settings WHERE user_id = $1 AND shop_qr_url IS NOT NULL`,
     userId, slip, "shop_qr", raw);
 
   // ★ กู้ไม่ได้หลังลบ DB
-  await collectFromUrls(client,
-    `SELECT slip_url AS url FROM pos_orders WHERE user_id = $1 AND slip_url IS NOT NULL`,
+  rejected += await collectFromUrls(client,
+    `SELECT slip_url AS url, access_token AS order_ref
+       FROM pos_orders WHERE user_id = $1 AND slip_url IS NOT NULL`,
     userId, slip, "order_slip", raw);
 
   // ★ กู้ไม่ได้หลังลบ DB
-  await collectFromUrls(client,
-    `SELECT m.image_url AS url
+  rejected += await collectFromUrls(client,
+    `SELECT m.image_url AS url, o.id AS order_ref
        FROM pos_order_messages m
        JOIN pos_orders o ON o.id = m.order_id
       WHERE o.user_id = $1 AND m.image_url IS NOT NULL`,
     userId, slip, "order_chat", raw);
 
-  return normalizeManifest(raw, [menu, slip]);
+  const normalized = normalizeManifest(raw, [menu, slip]);
+  return { entries: normalized.entries, rejected: rejected + normalized.rejected };
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -238,6 +290,44 @@ export async function createDeletionRequest(userId: string): Promise<DeletionReq
 // ══════════════════════════════════════════════════════════════════════
 //  เครื่องยนต์ลบข้อมูลใน PostgreSQL — ธุรกรรมเดียว
 // ══════════════════════════════════════════════════════════════════════
+
+/**
+ * A-3.4 — ledger ขั้นต่ำ (payment_ledger_archive · 0101)
+ *
+ * เก็บเฉพาะรายการที่มีเงินเกิดขึ้นจริง: Stripe checkout `completed | refunded` · Omise `paid`
+ * ไม่เก็บ pending/failed/expired · ไม่คัด user_id/อีเมล/ชื่อ · ผูกกับคำขอลบเท่านั้น
+ * Omise เก็บเป็นบาท numeric(10,2) → ×100 ปัดเป็นสตางค์ (BIGINT) · Stripe เป็นสตางค์อยู่แล้ว
+ * ON CONFLICT DO NOTHING → เรียกซ้ำ/แถวซ้ำไม่สร้างสำเนา
+ *
+ * ต้องเรียกภายในธุรกรรมของ executeAccountDeletion เท่านั้น
+ */
+async function archivePaymentLedger(
+  client: PoolClient,
+  userId: string,
+  requestId: string,
+): Promise<number> {
+  const { rows } = await client.query<{ n: number }>(
+    `WITH ins AS (
+       INSERT INTO payment_ledger_archive
+         (deletion_request_id, source, provider_reference, product, amount_minor, currency,
+          status, period_days, paid_at, period_end_at, original_created_at)
+       SELECT $2::uuid, 'stripe_checkout', sp.stripe_session_id, sp.plan, sp.amount::bigint,
+              lower(sp.currency), sp.status, NULL::integer, NULL::timestamptz, sp.expires_at, sp.created_at
+         FROM stripe_payments sp
+        WHERE sp.user_id = $1 AND sp.status IN ('completed', 'refunded')
+       UNION ALL
+       SELECT $2::uuid, 'omise_charge', pr.omise_charge_id, pr.tier, ROUND(pr.amount * 100)::bigint,
+              'thb', pr.status, pr.period_days, pr.paid_at, NULL::timestamptz, pr.created_at
+         FROM payment_records pr
+        WHERE pr.user_id = $1 AND pr.status = 'paid' AND pr.omise_charge_id IS NOT NULL
+       ON CONFLICT (source, provider_reference) DO NOTHING
+       RETURNING 1
+     )
+     SELECT count(*)::int AS n FROM ins`,
+    [userId, requestId],
+  );
+  return rows[0]?.n ?? 0;
+}
 
 /**
  * จุดแทรกความล้มเหลว **สำหรับเทสเท่านั้น**
@@ -319,6 +409,11 @@ export async function executeAccountDeletion(params: {
 
     // 3 · manifest ต้องถูกเก็บก่อนแถวหาย และบันทึกใน transaction เดียวกัน
     const manifest = await collectStorageManifest(client, authenticatedUserId);
+    for (const entry of manifest.entries) {
+      if (entry.kind === "order_slip" || entry.kind === "order_chat") {
+        entry.orderProof = orderObjectProof(requestId, authenticatedUserId, entry).toString("hex");
+      }
+    }
     await client.query(
       `UPDATE account_deletion_requests
           SET storage_manifest = $2::jsonb,
@@ -339,6 +434,11 @@ export async function executeAccountDeletion(params: {
     }
 
     await faults?.afterPreDeletes?.();
+
+    // 4b · A-3.4 policy: เก็บรายการชำระเงินที่มีเงินเกิดขึ้นจริงแบบแยกขาดจากบัญชี (0101)
+    //      อยู่ใน tx เดียวกัน → ล้ม = rollback การลบทั้งหมด · ต้องมาก่อน DELETE FROM users
+    //      เพราะแถวต้นทางจะถูก CASCADE ทิ้งพร้อมผู้ใช้
+    rowsDeleted.archived_payments = await archivePaymentLedger(client, authenticatedUserId, requestId);
 
     // 5 · ลบผู้ใช้เป็นลำดับสุดท้าย — ที่เหลือ 89 FK CASCADE จัดการเอง
     const del = await client.query(`DELETE FROM users WHERE id = $1`, [authenticatedUserId]);
@@ -402,10 +502,12 @@ export async function runStorageCleanup(
   const allowed = ALLOWED_STORAGE_BUCKETS();
 
   const { rows } = await query<{
-    id: string; status: DeletionStatus; storage_status: string;
-    storage_manifest: unknown[]; storage_failed: unknown[]; storage_deleted_count: number;
+    id: string; user_id: string; status: DeletionStatus; storage_status: string;
+    storage_manifest: unknown[]; storage_failed: unknown[];
+    storage_deleted_count: number; storage_attempts: number;
   }>(
-    `SELECT id, status, storage_status, storage_manifest, storage_failed, storage_deleted_count
+    `SELECT id, user_id, status, storage_status, storage_manifest, storage_failed,
+            storage_deleted_count, storage_attempts
        FROM account_deletion_requests WHERE id = $1`,
     [requestId],
   );
@@ -422,10 +524,18 @@ export async function runStorageCleanup(
   // ★ ตรวจซ้ำก่อนยิงลบทุกครั้ง — แม้ manifest จะมาจาก collector ที่เชื่อถือได้
   //   ถ้ามีใครแก้ JSONB ในฐานข้อมูล entry นั้นจะถูกปฏิเสธที่นี่ ไม่ถึง deleteObject
   const safe: StorageManifestEntry[] = [];
-  let rejected = 0;
+  const rejected: unknown[] = [];
   for (const entry of pool_) {
-    if (isValidManifestEntry(entry, allowed) && isSafeObjectKey(entry.key)) safe.push(entry);
-    else rejected++;
+    if (!isValidManifestEntry(entry, allowed) || entry.bucket !== storageBucketForKind(entry.kind)) {
+      rejected.push(entry);
+      continue;
+    }
+    const prefix = storageOwnerPrefix(entry.kind, req.user_id);
+    if (prefix ? entry.key.startsWith(prefix) : hasOrderObjectProof(entry, requestId, req.user_id)) {
+      safe.push(entry);
+    } else {
+      rejected.push(entry);
+    }
   }
 
   const stillFailed: StorageManifestEntry[] = [];
@@ -441,24 +551,97 @@ export async function runStorageCleanup(
 
   const total = req.storage_manifest?.length ?? 0;
   const totalDeleted = Math.min(total, (req.storage_deleted_count ?? 0) + deleted);
-  const status = nextStorageStatus(total, totalDeleted, stillFailed.length + rejected);
+  const pending = [...stillFailed, ...rejected];
+  const status = pending.length > 0
+    ? (totalDeleted === 0 ? "failed" : "partial")
+    : nextStorageStatus(total, totalDeleted, 0);
   const completed = status === "done";
 
+  // A-3.4 policy: เมื่อ completed ล้าง manifest/failed เหลือ [] (เก็บแค่ตัวเลขนับเป็น audit ขั้นต่ำ)
+  //   key บางตระกูลมี userId / access_token ของลิงก์ออเดอร์ลูกค้า — ไม่จำเป็นหลังลบไฟล์ครบแล้ว
+  //   ยังไม่ completed (pending/partial/failed) → คงไว้เพราะ retry ต้องใช้
   await query(
     `UPDATE account_deletion_requests
         SET storage_deleted_count = $2,
-            storage_failed = $3::jsonb,
+            storage_failed = CASE WHEN $5 THEN '[]'::jsonb ELSE $3::jsonb END,
+            storage_manifest = CASE WHEN $5 THEN '[]'::jsonb ELSE storage_manifest END,
             storage_attempts = storage_attempts + 1,
             storage_status = $4,
             storage_completed_at = CASE WHEN $5 THEN now() ELSE storage_completed_at END,
             status = CASE WHEN $5 THEN 'completed' ELSE status END,
             completed_at = CASE WHEN $5 THEN now() ELSE completed_at END,
             updated_at = now()
-      WHERE id = $1`,
-    [requestId, totalDeleted, JSON.stringify(stillFailed), status, completed],
+      WHERE id = $1 AND status = 'db_deleted' AND storage_attempts = $6`,
+    [requestId, totalDeleted, JSON.stringify(pending), status, completed, req.storage_attempts],
   );
 
-  return { requestId, attempted: safe.length, deleted, failed: stillFailed.length, rejected, status, completed };
+  return { requestId, attempted: safe.length, deleted, failed: stillFailed.length, rejected: rejected.length, status, completed };
+}
+
+// ══════════════════════════════════════════════════════════════════════
+//  A-3.4 · ตัวช่วยของ flow (ไม่แตะ engine / PRE_DELETE_SEQUENCE)
+// ══════════════════════════════════════════════════════════════════════
+
+/**
+ * บันทึกเหตุล้มเหลวที่ retry ได้ บนคำขอที่ยัง `requested` เท่านั้น
+ * ไม่เปลี่ยน status (ดูเหตุผลที่ DELETION_FLOW_FAILURE_CODES) · ไม่เก็บรายละเอียดของผู้ให้บริการ
+ */
+export async function recordDeletionFlowFailure(
+  requestId: string,
+  userId: string,
+  code: DeletionFlowFailureCode,
+): Promise<void> {
+  await query(
+    `UPDATE account_deletion_requests
+        SET failure_code = $3, updated_at = now()
+      WHERE id = $1 AND user_id = $2 AND status = 'requested'`,
+    [requestId, userId, code],
+  );
+}
+
+/** ล้าง failure_code เมื่อ retry ผ่านขั้นที่เคยล้มแล้ว */
+export async function clearDeletionFlowFailure(requestId: string, userId: string): Promise<void> {
+  await query(
+    `UPDATE account_deletion_requests
+        SET failure_code = NULL, updated_at = now()
+      WHERE id = $1 AND user_id = $2 AND status = 'requested' AND failure_code IS NOT NULL`,
+    [requestId, userId],
+  );
+}
+
+/** ข้อมูล billing ภายในสำหรับยกเลิก Stripe — ห้ามส่งออกไปหา client */
+export async function loadStripeBillingRefs(
+  userId: string,
+): Promise<{ customerId: string | null; subscriptionId: string | null }> {
+  const { rows } = await query<{ stripe_customer_id: string | null; stripe_subscription_id: string | null }>(
+    `SELECT stripe_customer_id, stripe_subscription_id FROM users WHERE id = $1`,
+    [userId],
+  );
+  return {
+    customerId: rows[0]?.stripe_customer_id ?? null,
+    subscriptionId: rows[0]?.stripe_subscription_id ?? null,
+  };
+}
+
+/** จำนวนครั้งสูงสุดที่ cron จะลอง storage ต่อคำขอ ก่อนปล่อยให้คนตรวจ */
+export const STORAGE_CLEANUP_MAX_ATTEMPTS = 20;
+
+/**
+ * คำขอที่ DB ลบแล้วแต่ storage ยังไม่เสร็จ — ใช้โดย cron เท่านั้น
+ * status='db_deleted' แปลว่าแถว users หายไปแล้วใน tx เดียวกัน ⇒ ไม่มีทางแตะผู้ใช้ที่ยังใช้งานอยู่
+ */
+export async function listRequestsNeedingStorageCleanup(limit: number): Promise<string[]> {
+  const bounded = Math.max(1, Math.min(50, Math.floor(limit)));
+  const { rows } = await query<{ id: string }>(
+    `SELECT id FROM account_deletion_requests
+      WHERE status = 'db_deleted'
+        AND storage_status IN ('pending', 'partial', 'failed')
+        AND storage_attempts < $2
+      ORDER BY updated_at ASC
+      LIMIT $1`,
+    [bounded, STORAGE_CLEANUP_MAX_ATTEMPTS],
+  );
+  return rows.map((r) => r.id);
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -486,6 +669,20 @@ export async function runAccountDeletionPrecheck(userId: string): Promise<Accoun
       code: active.status === "db_deleted" ? "deletion_already_completed" : "deletion_already_in_progress",
     });
   }
+
+  // A-3.4: การชำระเงินที่ยังไม่จบในช่วง 24 ชม. (Stripe Checkout หมดอายุ 24 ชม. โดย default)
+  // ⇒ webhook ที่มาทีหลังจะ UPDATE 0 แถว (ผู้ใช้ถูกลบแล้ว) = เงินเข้าแต่ไม่มีบัญชี → block จนกว่าจะจบ
+  // แถว pending ที่เก่ากว่า 24 ชม. = checkout ที่ถูกทิ้ง ไม่ block (ไม่งั้นลบบัญชีไม่ได้ตลอดไป)
+  const pending = await query<{ n: number }>(
+    `SELECT (SELECT count(*) FROM stripe_payments
+              WHERE user_id = $1 AND status = 'pending' AND created_at > now() - interval '24 hours')
+          + (SELECT count(*) FROM payment_records
+              WHERE user_id = $1 AND status = 'pending' AND created_at > now() - interval '24 hours')
+          AS n`,
+    [userId],
+  );
+  const pendingCount = Number(pending.rows[0]?.n ?? 0);
+  if (pendingCount > 0) blockers.push({ code: "pending_checkout", count: pendingCount });
 
   // subscription ที่ยังใช้งานได้ (0032:10-12)
   const sub = await query<{ n: number }>(

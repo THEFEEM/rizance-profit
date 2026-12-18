@@ -1,6 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { scanSlip } from "@/lib/ai-slip";
+import { checkImageInput } from "@/lib/ai/input-limits";
+import { aiInputErrorResponse, aiRateLimitedResponse } from "@/lib/ai/route-responses";
+import { aiRateLimitExceeded } from "@/lib/rate-limit";
 import { getCurrentUser } from "@/lib/session";
+import {
+  getActiveSubscriptionPlan,
+  tokenQuotaExceededResponse,
+} from "@/lib/subscription-user";
+import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
+
+/**
+ * สแกนสลิปแบบคืนผลอย่างเดียว (ไม่บันทึกรายการ)
+ * เดิมเรียก OpenAI โดยไม่หัก token และไม่มี rate limit (AI-4) — ตอนนี้ผ่านด่านเดียวกับ /api/chat/scan:
+ * auth → validate → ขนาดรูป → rate limit ต่อผู้ใช้ → token budget (scan_slip) → AI
+ */
 
 type ScanSlipBody = {
   imageBase64?: unknown;
@@ -51,16 +65,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "invalid input" }, { status: 400 });
   }
 
-  try {
-    const result = await scanSlip(
-      imageBase64,
-      isSupportedMediaType(mediaType) ? mediaType : "image/jpeg",
-      kind,
-      isSupportedSlipType(slipType) ? slipType : "transfer",
-    );
-    return NextResponse.json({ ok: true, result });
-  } catch (err) {
-    console.error("scan-slip error:", err);
-    return NextResponse.json({ error: "scan failed" }, { status: 500 });
+  const inputViolation = checkImageInput({ imageBase64 });
+  if (inputViolation) return aiInputErrorResponse(inputViolation);
+
+  const retryAfter = aiRateLimitExceeded(user.id);
+  if (retryAfter !== null) return aiRateLimitedResponse(retryAfter);
+
+  const activePlan = await getActiveSubscriptionPlan(user.id);
+  const scope = resolveTokenScope("regular", activePlan);
+  const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
+  if (!check.allowed) {
+    return tokenQuotaExceededResponse(check);
   }
+
+  const result = await scanSlip(
+    imageBase64,
+    isSupportedMediaType(mediaType) ? mediaType : "image/jpeg",
+    kind,
+    isSupportedSlipType(slipType) ? slipType : "transfer",
+  );
+
+  if (result.unavailable) {
+    // ไม่ส่งรายละเอียด upstream ออกไป — log ฝั่ง server อยู่ใน lib/ai/openai-client
+    return NextResponse.json({ error: "scan unavailable" }, { status: 503 });
+  }
+
+  return NextResponse.json({ ok: true, result });
 }

@@ -2,6 +2,7 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { scanReceipt, scanSlip } from "@/lib/ai-slip";
+import { AI_SCAN_UNAVAILABLE_MESSAGE } from "@/lib/ai/input-limits";
 import { today } from "@/lib/date";
 import {
   buildPersonalReceiptCardData,
@@ -66,6 +67,14 @@ export async function handlePersonalChatImage(
       scanCaption,
     );
 
+    if (receiptResult.unavailable) {
+      const aiMsg = await insertPersonalChatMessage(userId, {
+        role: "assistant",
+        content: AI_SCAN_UNAVAILABLE_MESSAGE,
+      });
+      return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+    }
+
     if (receiptResult.items.length >= 2) {
       const cardData = buildPersonalReceiptCardData(receiptResult, today());
       const aiMsg = await insertPersonalChatMessage(userId, {
@@ -86,10 +95,10 @@ export async function handlePersonalChatImage(
     scanCaption,
   );
 
-  if (result.amount == null || result.confidence === "low") {
+  if (result.unavailable || result.amount == null || result.confidence === "low") {
     const aiMsg = await insertPersonalChatMessage(userId, {
       role: "assistant",
-      content: UNCLEAR_SLIP_MESSAGE,
+      content: result.unavailable ? AI_SCAN_UNAVAILABLE_MESSAGE : UNCLEAR_SLIP_MESSAGE,
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }

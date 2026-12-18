@@ -2,6 +2,7 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { scanReceipt, scanSlip } from "@/lib/ai-slip";
+import { AI_SCAN_UNAVAILABLE_MESSAGE } from "@/lib/ai/input-limits";
 import { buildReceiptCardData } from "@/lib/chat-queries";
 import {
   boothCategoryLabelOf,
@@ -73,6 +74,14 @@ export async function handleBoothChatImage(
       scanCaption,
     );
 
+    if (receiptResult.unavailable) {
+      const aiMsg = await insertBoothChatMessage(userId, boothId, {
+        role: "assistant",
+        content: AI_SCAN_UNAVAILABLE_MESSAGE,
+      });
+      return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
+    }
+
     if (receiptResult.items.length >= 2) {
       const entryDate = resolveBoothEntryDate(booth, receiptResult.entryDate ?? undefined);
       const cardData = buildReceiptCardData(receiptResult, entryDate);
@@ -94,10 +103,10 @@ export async function handleBoothChatImage(
     scanCaption,
   );
 
-  if (result.amount == null || result.confidence === "low") {
+  if (result.unavailable || result.amount == null || result.confidence === "low") {
     const aiMsg = await insertBoothChatMessage(userId, boothId, {
       role: "assistant",
-      content: UNCLEAR_SLIP_MESSAGE,
+      content: result.unavailable ? AI_SCAN_UNAVAILABLE_MESSAGE : UNCLEAR_SLIP_MESSAGE,
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }

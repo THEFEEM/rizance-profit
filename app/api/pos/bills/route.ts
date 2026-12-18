@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { posErrorResponse, posNotFoundResponse, requirePosSessionAndPlan } from "@/lib/pos-auth";
+import {
+  posErrorResponse,
+  posNotFoundResponse,
+  requireManagerUnlock,
+  requirePosSessionAndPlan,
+} from "@/lib/pos-auth";
+import { getDayCutoffHour } from "@/lib/pos-settings-queries";
 import { closePosBillSchema, listPosBillsQuerySchema } from "@/lib/pos-validation";
 import { listPosBillsByDate } from "@/lib/pos-bill-queries";
 import {
@@ -22,7 +28,7 @@ import {
   PartnerStackingError,
 } from "@/lib/pos-partner-queries";
 import { PosVoucherRejectedError } from "@/lib/pos-voucher-queries";
-import { today } from "@/lib/date";
+import { businessDate } from "@/lib/date";
 
 export async function GET(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
@@ -35,7 +41,15 @@ export async function GET(req: NextRequest) {
     return posErrorResponse("invalid_input", 400);
   }
 
-  const entryDate = parsed.data.date ?? today();
+  // A5 (demo-1226) — โหมดพนักงานเห็นบิลเฉพาะ "วันขายนี้" (ตาม cutoff ของร้าน)
+  // วันอื่น = ประวัติย้อนหลัง → ต้องปลดล็อกโหมดผู้จัดการ
+  // ค่าเริ่มต้นเปลี่ยนจาก today() (วันปฏิทิน) เป็นวันขาย ให้ตรงกับ entry_date ที่บิลบันทึกจริง
+  const currentBusinessDate = businessDate(await getDayCutoffHour(userId));
+  const entryDate = parsed.data.date ?? currentBusinessDate;
+  if (entryDate !== currentBusinessDate) {
+    const gate = await requireManagerUnlock(req, userId);
+    if (gate) return gate;
+  }
   const bills = await listPosBillsByDate(userId, entryDate);
   return NextResponse.json({ data: { bills } });
 }

@@ -50,6 +50,11 @@ export type PosBillDetail = PosBill & {
 export type VoidPosBillResult = {
   billId: string;
   status: "voided";
+  /** A1 (demo-1226) — ใช้ประกอบข้อความแจ้งเจ้าของร้าน */
+  billNo: string;
+  /** NUMERIC(12,2) เป็น string — ห้ามแปลงเป็น float */
+  total: string;
+  paymentMethod: string;
 };
 
 export type PosBillItemModifier = {

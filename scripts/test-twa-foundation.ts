@@ -149,7 +149,8 @@ async function main(): Promise<void> {
   // route ที่ต้องยังถูกป้องกันอยู่ — PUBLIC_PATHS ต้องไม่โตขึ้น
   const publicPathsLine = mw.match(/const PUBLIC_PATHS = \[([\s\S]*?)\]/)?.[1] ?? "";
   const publicPaths = publicPathsLine.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean);
-  check("3.3 PUBLIC_PATHS ยังเป็น 6 เส้นทางเดิม", publicPaths.length === 6,
+  // A-3.4: +/delete-account (Google Play web deletion) — ตั้งใจเพิ่มหนึ่งเส้นทาง
+  check("3.3 PUBLIC_PATHS = 6 เดิม + /delete-account", publicPaths.length === 7 && publicPaths.includes("/delete-account"),
     publicPaths.join(" "));
   for (const p of ["/", "/login", "/register", "/pricing", "/privacy", "/terms"]) {
     check(`3.4 PUBLIC_PATHS ยังมี ${p}`, publicPaths.includes(p));

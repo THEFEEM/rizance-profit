@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Noto_Serif_Thai, IBM_Plex_Sans_Thai, IBM_Plex_Mono } from "next/font/google";
 import RegisterSW from "@/components/pwa/RegisterSW";
 import { getAppUrl } from "@/lib/env";
+import TouchFeedback from "@/components/TouchFeedback";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -85,6 +86,7 @@ export default function RootLayout({
       className={`${geistSans.variable} ${notoSerifThai.variable} ${plexSansThai.variable} ${plexMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
+        <TouchFeedback />
         <RegisterSW />
         {children}
       </body>

@@ -1,6 +1,7 @@
 import "server-only";
 
-import OpenAI from "openai";
+import type { FunctionTool } from "openai/resources/responses/responses";
+import { callOpenAI, functionTool } from "@/lib/ai/openai-client";
 import { fixThaiYear, periodRange, THAI_BE_DATE_PROMPT, today } from "@/lib/date";
 import { personalPeriodSummary } from "@/lib/personal-queries";
 import {
@@ -12,7 +13,7 @@ import {
   type PersonalIncomeKey,
 } from "@/lib/personal-categories";
 
-export const CHAT_PARSE_MODEL = "gpt-4.1-mini";
+// model มาจาก env (OPENAI_MODEL_ROUTINE → OPENAI_MODEL) ผ่าน lib/ai/openai-config — ไม่ hard-code ที่นี่
 
 export type ParsedPersonalEntry = {
   kind: "income" | "expense" | null;
@@ -55,92 +56,71 @@ export function buildPersonalRizqSystemPrompt(todayDate: string): string {
   );
 }
 
-function getClient(): OpenAI | null {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return null;
-  return new OpenAI({ apiKey });
-}
-
 function isValidDateString(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
-function parseToolArgs(argumentsJson: string): Record<string, unknown> {
-  try {
-    return JSON.parse(argumentsJson) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
-function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
+function buildTools(todayDate: string): FunctionTool[] {
   return [
-    {
-      type: "function",
-      function: {
-        name: "record_personal_entry",
-        description: "จดรายรับหรือรายจ่ายส่วนตัว",
-        parameters: {
-          type: "object",
-          properties: {
-            kind: {
-              type: "string",
-              enum: ["income", "expense"],
-              description: "income=รายรับ, expense=รายจ่าย",
-            },
-            amount: {
-              type: "number",
-              description: "จำนวนเงินตัวเลขล้วน",
-            },
-            category: {
-              type: "string",
-              description:
-                `ถ้า income เลือก key จาก: ${incomeList}\n` +
-                `ถ้า expense เลือก key จาก: ${expenseList}\n` +
-                "ห้ามใช้ savings_deposit หรือ savings_withdrawal",
-            },
-            note: {
-              type: ["string", "null"],
-              description: "รายละเอียดสั้นๆ",
-            },
-            entry_date: {
-              type: ["string", "null"],
-              description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
-            },
-            confidence: {
-              type: "string",
-              enum: ["low", "medium", "high"],
-            },
-            reply: {
-              type: ["string", "null"],
-              description:
-                "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
-            },
+    functionTool(
+      "record_personal_entry",
+      "จดรายรับหรือรายจ่ายส่วนตัว",
+      {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["income", "expense"],
+            description: "income=รายรับ, expense=รายจ่าย",
           },
-          required: ["kind", "amount", "category", "confidence"],
-          additionalProperties: false,
-        },
-      },
-    },
-    {
-      type: "function",
-      function: {
-        name: "get_personal_summary",
-        description:
-          "ดึงสรุปรายรับ-รายจ่ายส่วนตัวเมื่อผู้ใช้ถามเกี่ยวกับการใช้จ่าย เงินเหลือ หรืองบประมาณ",
-        parameters: {
-          type: "object",
-          properties: {
-            period: {
-              type: "string",
-              enum: ["today", "month", "last_7", "last_30", "all"],
-            },
+          amount: {
+            type: "number",
+            description: "จำนวนเงินตัวเลขล้วน",
           },
-          required: ["period"],
-          additionalProperties: false,
+          category: {
+            type: "string",
+            description:
+              `ถ้า income เลือก key จาก: ${incomeList}\n` +
+              `ถ้า expense เลือก key จาก: ${expenseList}\n` +
+              "ห้ามใช้ savings_deposit หรือ savings_withdrawal",
+          },
+          note: {
+            type: ["string", "null"],
+            description: "รายละเอียดสั้นๆ",
+          },
+          entry_date: {
+            type: ["string", "null"],
+            description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})`,
+          },
+          confidence: {
+            type: "string",
+            enum: ["low", "medium", "high"],
+          },
+          reply: {
+            type: ["string", "null"],
+            description:
+              "ถ้าจดไม่ได้/ข้อมูลไม่พอ ใส่คำถามกลับเป็นภาษาไทย ถ้าจดได้ชัดเจนใส่ null",
+          },
         },
+        required: ["kind", "amount", "category", "confidence"],
+        additionalProperties: false,
       },
-    },
+    ),
+    functionTool(
+      "get_personal_summary",
+      "ดึงสรุปรายรับ-รายจ่ายส่วนตัวเมื่อผู้ใช้ถามเกี่ยวกับการใช้จ่าย เงินเหลือ หรืองบประมาณ",
+      {
+        type: "object",
+        properties: {
+          period: {
+            type: "string",
+            enum: ["today", "month", "last_7", "last_30", "all"],
+          },
+        },
+        required: ["period"],
+        additionalProperties: false,
+      },
+    ),
   ];
 }
 
@@ -255,57 +235,49 @@ export async function parsePersonalUserMessage(
   text: string,
   todayDate: string,
 ): Promise<PersonalRizqAction> {
-  const client = getClient();
-  if (!client) {
-    return { type: "error", reply: "Rizq ยังไม่พร้อม" };
-  }
+  const result = await callOpenAI("chat_parse", {
+    instructions: buildPersonalRizqSystemPrompt(todayDate),
+    input: buildPrompt(text, todayDate),
+    tools: buildTools(todayDate),
+    toolChoice: "auto",
+  });
 
-  try {
-    const completion = await client.chat.completions.create({
-      model: CHAT_PARSE_MODEL,
-      tools: buildTools(todayDate),
-      tool_choice: "auto",
-      messages: [
-        { role: "system", content: buildPersonalRizqSystemPrompt(todayDate) },
-        { role: "user", content: buildPrompt(text, todayDate) },
-      ],
-    });
-
-    const message = completion.choices[0]?.message;
-    const toolCalls = message?.tool_calls;
-
-    if (toolCalls && toolCalls.length > 0) {
-      const call = toolCalls[0];
-      if (call.type === "function") {
-        const out = parseToolArgs(call.function.arguments);
-
-        if (call.function.name === "get_personal_summary") {
-          const period = typeof out.period === "string" ? out.period : "month";
-          return { type: "query", period };
-        }
-
-        if (call.function.name === "record_personal_entry") {
-          const entry = parseRecordArgs(out);
-          if (entry.reply) {
-            return { type: "reply", reply: entry.reply };
-          }
-          return { type: "record", entry };
-        }
-      }
-    }
-
-    const replyText = message?.content?.trim();
-    if (replyText) {
-      return { type: "reply", reply: replyText };
-    }
-
+  if (!result.ok) {
     return {
-      type: "reply",
-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ค่าอาหาร 150'",
+      type: "error",
+      reply:
+        result.error.kind === "not_configured"
+          ? "Rizq ยังไม่พร้อม"
+          : "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง",
     };
-  } catch {
-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
   }
+
+  const call = result.functionCall;
+  if (call) {
+    const out = call.args;
+
+    if (call.name === "get_personal_summary") {
+      const period = typeof out.period === "string" ? out.period : "month";
+      return { type: "query", period };
+    }
+
+    if (call.name === "record_personal_entry") {
+      const entry = parseRecordArgs(out);
+      if (entry.reply) {
+        return { type: "reply", reply: entry.reply };
+      }
+      return { type: "record", entry };
+    }
+  }
+
+  if (result.text) {
+    return { type: "reply", reply: result.text };
+  }
+
+  return {
+    type: "reply",
+    reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ค่าอาหาร 150'",
+  };
 }
 
 export type { PersonalExpenseKey, PersonalIncomeKey };

@@ -12,6 +12,7 @@ import {
   dailySummary,
   monthToDateSummary,
   periodSummary,
+  shopSummaryBetween,
 } from "@/lib/queries";
 import { computeShopOnHand, type ShopOnHand } from "@/lib/shop-on-hand";
 import type { CategoryBreakdown, PeriodKey } from "@/types";
@@ -32,6 +33,7 @@ export type RizqSummaryData = {
 };
 
 export type RizqFinancialContext =
+  | { metric: "calendar_month"; answer: string }
   | { metric: "summary"; data: RizqSummaryData }
   | { metric: "on_hand"; data: ShopOnHand }
   | { metric: "category"; data: CategoryBreakdown; summary: RizqSummaryData };
@@ -136,8 +138,7 @@ function formatProfitLossBlock(data: RizqSummaryData): string {
   ].join("\n");
 }
 
-function formatSummaryAnswer(data: RizqSummaryData, period: RizqSummaryPeriod): string {
-  const periodLabel = PERIOD_LABELS[period];
+function formatSummaryAnswer(data: RizqSummaryData, periodLabel: string): string {
   return `📊 สรุปการเงิน — ${periodLabel}\n\n${formatProfitLossBlock(data)}`;
 }
 
@@ -158,23 +159,22 @@ function categoryLine(label: string, amount: string, count: number): string {
 
 function formatCategoryAnswer(
   breakdown: CategoryBreakdown,
-  period: RizqSummaryPeriod,
+  periodLabel: string,
   summary: RizqSummaryData,
 ): string {
-  const periodLabel = PERIOD_LABELS[period];
   const lines: string[] = [`📊 สรุปการเงิน — ${periodLabel}`, "", formatProfitLossBlock(summary)];
 
   if (breakdown.expense.length > 0) {
     lines.push("", "💸 รายจ่ายแยกหมวด");
     for (const item of breakdown.expense) {
-      lines.push(categoryLine(expenseCategoryLabel(item.category), item.amount, item.count));
+      lines.push(categoryLine(item.label ?? expenseCategoryLabel(item.category), item.amount, item.count));
     }
   }
 
   if (breakdown.income.length > 0) {
     lines.push("", "💰 รายรับแยกหมวด");
     for (const item of breakdown.income) {
-      lines.push(categoryLine(incomeCategoryLabel(item.category), item.amount, item.count));
+      lines.push(categoryLine(item.label ?? incomeCategoryLabel(item.category), item.amount, item.count));
     }
   }
 
@@ -190,6 +190,34 @@ export async function getFinancialContext(
   period: string,
   metric: string,
 ): Promise<RizqFinancialContext> {
+  if (metric === "food_cost" || metric === "business_advice") {
+    const namedMonth = /^[12]\d{3}-(0[1-9]|1[0-2])$/.test(period);
+    const { start, end } = namedMonth
+      ? { start: period + "-01", end: new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5)), 0)).toISOString().slice(0, 10) }
+      : resolveDateRange(normalizePeriod(period));
+    const breakdown = await categoryBreakdown(userId, start, end);
+    const label = start + " ถึง " + end;
+    if (metric === "food_cost") return { metric: "calendar_month", answer: foodCostAnswer(breakdown, label) };
+    const lines = [
+      ...breakdown.income.map(item => categoryLine(item.label ?? incomeCategoryLabel(item.category), item.amount, item.count)),
+      ...breakdown.expense.map(item => categoryLine(item.label ?? expenseCategoryLabel(item.category), item.amount, item.count)),
+    ];
+    return { metric: "calendar_month", answer: label + "\n" + (lines.join("\n") || "ยังไม่มีรายการในช่วงนี้") };
+  }
+  if (/^[12]\d{3}-(0[1-9]|1[0-2])$/.test(period)) {
+    const [year, month] = period.split("-").map(Number);
+    const start = period + "-01";
+    const end = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+    const label = start + " ถึง " + end;
+    if (metric === "on_hand") return { metric: "calendar_month", answer: "ยังตรวจสอบเงินคงเหลือย้อนหลังช่วง " + label + " ไม่ได้" };
+    const data = await shopSummaryBetween(userId, start, end);
+    const count = data.incomeCount + data.expenseCount;
+    if (!count) return { metric: "calendar_month", answer: "ไม่พบรายการรายรับหรือรายจ่ายที่บันทึกไว้ช่วง " + label };
+    const summary = metric === "category"
+      ? formatCategoryAnswer(await categoryBreakdown(userId, start, end), label, data)
+      : formatSummaryAnswer(data, label);
+    return { metric: "calendar_month", answer: summary + "\nจำนวน " + count + " รายการ" };
+  }
   const resolvedPeriod = normalizePeriod(period);
   const resolvedMetric = normalizeMetric(metric);
 
@@ -211,10 +239,29 @@ export async function getFinancialContext(
   return { metric: "summary", data };
 }
 
+export function foodCostAnswer(data: CategoryBreakdown, period: string): string {
+  const purchases = data.expense.filter(x => ["materials", "supplies"].includes(x.category));
+  const sales = data.income.filter(x => ["storefront", "online", "delivery"].includes(x.category));
+  const sum = (rows: typeof sales) => rows.reduce((n, r) => n + Math.round(Number(r.amount) * 100), 0) / 100;
+  const revenue = sum(sales);
+  const spend = sum(purchases);
+  const ratio = purchases.length && revenue > 0
+    ? "ยอดซื้อวัตถุดิบคิดเป็น " + (100 * spend / revenue).toFixed(2) + "% ของยอดขายที่บันทึก"
+    : "ข้อมูลยังไม่พอคำนวณสัดส่วนยอดซื้อวัตถุดิบต่อยอดขาย";
+  return [
+    ratio + " (" + period + ")",
+    purchases.length ? "ซื้อวัตถุดิบ " + fmtBaht(spend.toFixed(2)) : "ยังไม่พบรายการซื้อวัตถุดิบ",
+    "ยอดขายหน้าร้าน ออนไลน์ และเดลิเวอรี " + fmtBaht(revenue.toFixed(2)),
+    "ถ้ามียอดขายสินค้าที่ไม่ใช่อาหารรวมอยู่ ต้องแยกยอดขายอาหารก่อน",
+    "Food Cost จากการใช้จริงต้องใช้สต็อกต้นงวด + ยอดซื้อ − สต็อกปลายงวด เทียบยอดขายอาหารของช่วงเดียวกัน ร้านมีมูลค่าสต็อกต้นงวดและปลายงวดไหมครับ?",
+  ].join("\n");
+}
+
 export function formatFinancialAnswer(
   context: RizqFinancialContext,
   period: string,
 ): string {
+  if (context.metric === "calendar_month") return context.answer;
   const resolvedPeriod = normalizePeriod(period);
 
   if (context.metric === "on_hand") {
@@ -222,8 +269,8 @@ export function formatFinancialAnswer(
   }
 
   if (context.metric === "category") {
-    return formatCategoryAnswer(context.data, resolvedPeriod, context.summary);
+    return formatCategoryAnswer(context.data, PERIOD_LABELS[resolvedPeriod], context.summary);
   }
 
-  return formatSummaryAnswer(context.data, resolvedPeriod);
+  return formatSummaryAnswer(context.data, PERIOD_LABELS[resolvedPeriod]);
 }
