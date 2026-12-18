@@ -50,7 +50,7 @@ export function FeedbackForm() {
             aria-label={`${n} ดาว`}
             aria-pressed={n === rating}
           >
-            ★
+            <span aria-hidden="true">★</span>
           </button>
         ))}
       </div>

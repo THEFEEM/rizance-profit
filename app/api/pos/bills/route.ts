@@ -63,6 +63,7 @@ export async function POST(req: NextRequest) {
       {
         data: {
           bill: result.bill,
+          orderNo: result.orderNo,
           items: result.items,
           // เงินสด (12 ก.ย. 2569) — due/received/เงินทอน ที่ server คำนวณ · undefined เมื่อไม่ใช่เงินสด
           cash: result.cash,

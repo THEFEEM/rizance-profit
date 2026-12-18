@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { NoAiResult } from "@/lib/consume-ai-request";
 import { NextResponse } from "next/server";
 import { scanReceipt, scanSlip } from "@/lib/ai-slip";
 import { today } from "@/lib/date";
@@ -34,6 +35,7 @@ export type PersonalChatScanInput = {
 export async function handlePersonalChatImage(
   userId: string,
   input: PersonalChatScanInput,
+  noResult: NoAiResult,
 ): Promise<NextResponse> {
   const { imageBase64, mediaType, kind, slipType, thumbnail, caption } = input;
 
@@ -86,10 +88,10 @@ export async function handlePersonalChatImage(
     scanCaption,
   );
 
-  if (result.amount == null || result.confidence === "low") {
+  if (result.amount == null || result.amount <= 0 || result.confidence === "low") {
     const aiMsg = await insertPersonalChatMessage(userId, {
       role: "assistant",
-      content: UNCLEAR_SLIP_MESSAGE,
+      content: noResult(UNCLEAR_SLIP_MESSAGE),
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }

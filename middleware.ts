@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE, verifySession } from "@/lib/jwt";
+import { SESSION_COOKIE, STAFF_WORKSPACE_COOKIE, verifySession } from "@/lib/jwt";
 import { canonicalRedirectTarget, getPosAppOrigin, isVercel } from "@/lib/env";
 import { safeNextPath } from "@/lib/safe-next";
 
@@ -83,6 +83,13 @@ export async function middleware(req: NextRequest) {
 
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   const userId = await verifySession(token);
+
+  // The workspace cookie chooses navigation only. Staff APIs recheck DB access.
+  if (process.env.PROFIT_STAFF_ENABLED === "1" && userId &&
+      req.cookies.get(STAFF_WORKSPACE_COOKIE)?.value === userId && pathname !== "/staff" &&
+      pathname !== "/privacy" && pathname !== "/terms") {
+    return NextResponse.redirect(new URL("/staff", req.url));
+  }
 
   // App entry (ดูคำอธิบายที่ APP_ENTRY_PATH) — ต้องอยู่ก่อนบล็อก `?next=` ด้านล่าง
   // ไม่อย่างนั้นผู้ใช้ที่ยังไม่ล็อกอินจะได้ /login?next=/app แล้ววนกลับมาที่นี่อีกรอบ

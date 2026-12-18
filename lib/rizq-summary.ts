@@ -6,15 +6,18 @@ import {
   incomeCategoryLabel,
 } from "@/lib/expense-categories";
 import { formatMoney } from "@/lib/format";
+import { sumDecimals } from "@/lib/money";
 import {
+  allTimeIncomeByCashTransfer,
   allTimeSummary,
   categoryBreakdown,
   dailySummary,
   monthToDateSummary,
+  periodIncomeByCashTransfer,
   periodSummary,
 } from "@/lib/queries";
 import { computeShopOnHand, type ShopOnHand } from "@/lib/shop-on-hand";
-import type { CategoryBreakdown, PeriodKey } from "@/types";
+import type { CategoryBreakdown, CategoryBreakdownItem, PeriodKey } from "@/types";
 
 export type RizqSummaryPeriod =
   | "today"
@@ -23,7 +26,7 @@ export type RizqSummaryPeriod =
   | "last_30"
   | "all";
 
-export type RizqSummaryMetric = "summary" | "on_hand" | "category";
+export type RizqSummaryMetric = "summary" | "on_hand" | "category" | "income_by_method";
 
 export type RizqSummaryData = {
   income: string;
@@ -34,6 +37,7 @@ export type RizqSummaryData = {
 export type RizqFinancialContext =
   | { metric: "summary"; data: RizqSummaryData }
   | { metric: "on_hand"; data: ShopOnHand }
+  | { metric: "income_by_method"; data: { cashIncome: string; transferIncome: string } }
   | { metric: "category"; data: CategoryBreakdown; summary: RizqSummaryData };
 
 const PERIOD_LABELS: Record<RizqSummaryPeriod, string> = {
@@ -62,7 +66,7 @@ function normalizePeriod(period: string): RizqSummaryPeriod {
 }
 
 function normalizeMetric(metric: string): RizqSummaryMetric {
-  if (metric === "on_hand" || metric === "category") return metric;
+  if (metric === "on_hand" || metric === "category" || metric === "income_by_method") return metric;
   return "summary";
 }
 
@@ -152,8 +156,12 @@ function formatOnHandAnswer(onHand: ShopOnHand): string {
   ].join("\n");
 }
 
-function categoryLine(label: string, amount: string, count: number): string {
-  return `- ${label.padEnd(CATEGORY_LABEL_WIDTH)} ${fmtBaht(amount)} (${count} รายการ)`;
+function categoryLine(item: CategoryBreakdownItem, defaultLabel: (key: string) => string): string {
+  const label = item.label ?? defaultLabel(item.category);
+  const displayLabel = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(label) && !item.label
+    ? "หมวดที่ไม่พบชื่อ"
+    : label;
+  return `- ${displayLabel.padEnd(CATEGORY_LABEL_WIDTH)} ${fmtBaht(item.amount)} (${item.count} รายการ)`;
 }
 
 function formatCategoryAnswer(
@@ -167,14 +175,14 @@ function formatCategoryAnswer(
   if (breakdown.expense.length > 0) {
     lines.push("", "💸 รายจ่ายแยกหมวด");
     for (const item of breakdown.expense) {
-      lines.push(categoryLine(expenseCategoryLabel(item.category), item.amount, item.count));
+      lines.push(categoryLine(item, expenseCategoryLabel));
     }
   }
 
   if (breakdown.income.length > 0) {
     lines.push("", "💰 รายรับแยกหมวด");
     for (const item of breakdown.income) {
-      lines.push(categoryLine(incomeCategoryLabel(item.category), item.amount, item.count));
+      lines.push(categoryLine(item, incomeCategoryLabel));
     }
   }
 
@@ -198,6 +206,14 @@ export async function getFinancialContext(
     return { metric: "on_hand", data: onHand };
   }
 
+  if (resolvedMetric === "income_by_method") {
+    if (resolvedPeriod === "all") {
+      return { metric: "income_by_method", data: await allTimeIncomeByCashTransfer(userId) };
+    }
+    const { start, end } = resolveDateRange(resolvedPeriod);
+    return { metric: "income_by_method", data: await periodIncomeByCashTransfer(userId, start, end) };
+  }
+
   if (resolvedMetric === "category") {
     const { start, end } = resolveDateRange(resolvedPeriod);
     const [breakdown, summary] = await Promise.all([
@@ -219,6 +235,18 @@ export function formatFinancialAnswer(
 
   if (context.metric === "on_hand") {
     return formatOnHandAnswer(context.data);
+  }
+
+  if (context.metric === "income_by_method") {
+    const { cashIncome, transferIncome } = context.data;
+    return [
+      `รายรับตามรายการที่บันทึก — ${PERIOD_LABELS[resolvedPeriod]}`,
+      "",
+      moneyLine("เงินสดรับ", cashIncome),
+      moneyLine("เงินโอนรับ", transferIncome),
+      DIVIDER,
+      moneyLine("รายรับรวม", sumDecimals(cashIncome, transferIncome)),
+    ].join("\n");
   }
 
   if (context.metric === "category") {

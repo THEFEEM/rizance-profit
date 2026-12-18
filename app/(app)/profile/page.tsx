@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/session";
 import { CONTEXT_COOKIE, resolveTodayContext } from "@/lib/context";
@@ -32,15 +33,20 @@ export default async function ProfilePage() {
       : false;
 
   return (
-    <ProfilePageContent
-      user={user}
-      mode={ctx.mode}
-      boothId={ctx.mode === "booth" ? ctx.boothId : undefined}
-      boothName={ctx.mode === "booth" ? ctx.booth.name : undefined}
-      projectId={ctx.mode === "project" ? ctx.projectId : undefined}
-      shopMembers={shopMembers}
-      boothMembers={boothMembers}
-      boothClosed={boothClosed}
-    />
+    <>
+      {process.env.PROFIT_STAFF_ENABLED === "1" && ctx.mode === "regular" && (
+        <Link href="/profile/team" className="mx-4 mt-4 block rounded-xl bg-rz-elevated p-3">ทีมและสาขา</Link>
+      )}
+      <ProfilePageContent
+        user={user}
+        mode={ctx.mode}
+        boothId={ctx.mode === "booth" ? ctx.boothId : undefined}
+        boothName={ctx.mode === "booth" ? ctx.booth.name : undefined}
+        projectId={ctx.mode === "project" ? ctx.projectId : undefined}
+        shopMembers={shopMembers}
+        boothMembers={boothMembers}
+        boothClosed={boothClosed}
+      />
+    </>
   );
 }

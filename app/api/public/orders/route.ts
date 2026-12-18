@@ -12,6 +12,7 @@ import {
   PosInvalidModifierError,
   PosModifierRuleError,
 } from "@/lib/pos-modifier-queries";
+import { PosTableRoundError } from "@/lib/pos-table-rounds";
 import { publicOrderSchema } from "@/lib/pos-validation";
 
 /** POST /api/public/orders — customer places a pre-order (no auth). */
@@ -44,6 +45,7 @@ export async function POST(req: NextRequest) {
     const result = await createPublicOrder(shop.userId, input);
     return NextResponse.json({ data: result }, { status: 201 });
   } catch (err) {
+    if (err instanceof PosTableRoundError) return NextResponse.json({ error: err.code }, { status: 409 });
     if (err instanceof PosTableInvalidError) {
       return NextResponse.json({ error: "invalid_table" }, { status: 400 });
     }

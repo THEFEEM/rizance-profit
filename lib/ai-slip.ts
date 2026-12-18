@@ -1,6 +1,7 @@
 import "server-only";
 
 import OpenAI from "openai";
+import sharp from "sharp";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
 import {
   EXPENSE_CATEGORIES,
@@ -32,7 +33,7 @@ function emptySlipScanResult(): SlipScanResult {
 function getClient(): OpenAI | null {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  return new OpenAI({ apiKey });
+  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -90,6 +91,29 @@ function parseToolArgs(argumentsJson: string): Record<string, unknown> {
   }
 }
 
+// Uniform images have no document content. Reject them before the model can invent a draft.
+async function hasScanImageContent(imageBase64: string): Promise<boolean> {
+  try {
+    const pixels = await sharp(Buffer.from(imageBase64, "base64"), { limitInputPixels: 16_000_000 })
+      .resize({ width: 256, height: 256, fit: "inside", withoutEnlargement: true })
+      .flatten({ background: "#fff" })
+      .greyscale()
+      .raw()
+      .toBuffer();
+
+    let darkest = 255;
+    let lightest = 0;
+    for (const value of pixels) {
+      darkest = Math.min(darkest, value);
+      lightest = Math.max(lightest, value);
+      if (lightest - darkest > 3) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function scanSlip(
   imageBase64: string,
   mediaType: "image/jpeg" | "image/png",
@@ -98,7 +122,7 @@ export async function scanSlip(
   caption?: string,
 ): Promise<SlipScanResult> {
   const client = getClient();
-  if (!client) return emptySlipScanResult();
+  if (!client || !(await hasScanImageContent(imageBase64))) return emptySlipScanResult();
 
   const categories = kind === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
   const categoryList = categories.map((c) => `${c.key} (${c.label})`).join(", ");
@@ -295,12 +319,13 @@ export async function scanReceipt(
   caption?: string,
 ): Promise<ReceiptScanResult> {
   const client = getClient();
-  if (!client) return emptyReceiptScanResult();
+  if (!client || !(await hasScanImageContent(imageBase64))) return emptyReceiptScanResult();
 
   const systemPrompt = `คุณคือผู้ช่วยอ่านใบเสร็จสำหรับร้านค้าไทย
 ${THAI_BE_DATE_PROMPT}
 
 กฎสำคัญ:
+- หากภาพว่าง ไม่ใช่ใบเสร็จ หรืออ่านข้อความไม่ได้ ให้ส่ง items เป็น [] และ confidence เป็น low
 - แยกทุกบรรทัดที่มีชื่อสินค้า + ราคา
 - ไม่รวมแถว: ยอดรวม, ภาษี, ส่วนลด, ค่าบริการ, ค่าส่ง
 - amount ต้องเป็นตัวเลขบวกเสมอ
@@ -395,6 +420,8 @@ ${THAI_BE_DATE_PROMPT}
       raw.confidence === "high"
         ? raw.confidence
         : "low";
+
+    if (confidence === "low") return emptyReceiptScanResult();
 
     return {
       merchantName: raw.merchantName ?? null,

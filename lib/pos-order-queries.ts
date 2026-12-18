@@ -86,6 +86,7 @@ export type PosOrder = {
   paymentTiming: "before" | "after";
   /** จำนวนข้อความจากลูกค้าในแชท (เฉพาะ listPosOrders — ใช้ทำ badge/เสียงเตือน) */
   customerMsgCount?: number;
+  tableRoundId?: string;
   items: PosOrderItem[];
 };
 
@@ -333,7 +334,12 @@ async function nextOrderNo(client: PoolClient, userId: string): Promise<string> 
   return `${prefix}-${String(rows[0].last_seq).padStart(3, "0")}`;
 }
 
+import { lockShopUser } from "@/lib/shop-profit-withdrawal-queries";
+import { findTableRound, lockOpenRound, PosTableRoundError, tableRoundsEnabled } from "@/lib/pos-table-rounds";
+
 export type CreatePublicOrderInput = {
+  roundId?: string;
+  requestId?: string;
   customerName?: string;
   customerPhone?: string;
   note?: string;
@@ -365,6 +371,7 @@ export class PosTableInvalidError extends Error {
 export async function createPublicOrder(
   userId: string,
   input: CreatePublicOrderInput,
+  source: "guest" | "staff" = "guest",
 ): Promise<PublicOrderResult> {
   const client = await pool.connect();
   try {
@@ -374,6 +381,23 @@ export async function createPublicOrder(
      * คอมโบ → บรรทัดสินค้าจริง (0071) — ตรรกะเดียวกับตอนปิดบิลเป๊ะ
      * ต้องกางที่นี่ด้วย ไม่งั้นออเดอร์ QR สั่งคอมโบไม่ได้ (ซึ่งเป็นทางหลักของลูกค้า)
      */
+    const dineIn = tableRoundsEnabled() && input.orderType === "dine_in";
+    if (dineIn) await lockShopUser(client, userId);
+    const managed = dineIn && Boolean(input.roundId || source === "staff" ||
+      (input.tableCode && await findTableRound(userId, input.tableCode, client)));
+    if (managed) {
+      if (!input.roundId || !input.requestId || !input.tableCode) throw new PosTableRoundError("table_round_closed");
+      await lockOpenRound(client, userId, input.roundId, input.tableCode);
+      const { rows } = await client.query<PublicOrderResult>(
+        `SELECT order_no AS "orderNo", access_token AS "accessToken", total_amount::text AS "totalAmount"
+         FROM pos_orders WHERE user_id = $1 AND table_round_id = $2 AND table_request_id = $3`,
+        [userId, input.roundId, input.requestId],
+      );
+      if (rows[0]) {
+        await client.query("COMMIT");
+        return rows[0];
+      }
+    }
     const comboExpanded: {
       productId: string;
       qty: number;
@@ -527,7 +551,7 @@ export async function createPublicOrder(
         input.note ?? null,
         input.pickupAtText ?? null,
         totalAmount,
-        input.paymentIntent ?? "at_shop",
+        managed ? "at_shop" : input.paymentIntent ?? "at_shop",
         input.orderType ?? "pickup",
         tableCode,
         input.deliveryAddress?.trim() || null,
@@ -539,6 +563,15 @@ export async function createPublicOrder(
       ],
     );
     const orderId = orderRows[0].id;
+    if (managed) {
+      await client.query(
+        `UPDATE pos_orders SET table_round_id = $3, table_request_id = $4,
+           status = CASE WHEN $5 THEN 'accepted' ELSE status END,
+           channel = CASE WHEN $5 THEN 'pos' ELSE channel END
+         WHERE user_id = $1 AND id = $2`,
+        [userId, orderId, input.roundId, input.requestId, source === "staff"],
+      );
+    }
 
     /**
      * ผูกสมาชิกจากเบอร์ที่ลูกค้ากรอกตอนสั่ง QR (0068)
@@ -826,99 +859,97 @@ export async function createKitchenTicketFromBill(
   billId: string,
 ): Promise<PosOrder> {
   const client = await pool.connect();
+  let row: OrderRow;
   try {
     await client.query("BEGIN");
 
-    // มีตั๋วอยู่แล้ว → คืนใบเดิม
-    const { rows: existing } = await client.query<OrderRow>(
-      `SELECT ${ORDER_RETURN} FROM pos_orders
-       WHERE user_id = $1 AND bill_id = $2`,
-      [userId, billId],
-    );
-    if (existing[0]) {
-      await client.query("COMMIT");
-      const items = await loadOrderItems([existing[0].id]);
-      return mapOrder(existing[0], items.get(existing[0].id) ?? []);
-    }
-
-    const { rows: bills } = await client.query<{
-      id: string;
-      bill_no: string;
-      total_amount: string;
-      status: string;
-    }>(
-      `SELECT id, bill_no, total_amount::text, status FROM pos_bills
-       WHERE id = $2 AND user_id = $1 AND status = 'paid'`,
-      [userId, billId],
-    );
-    if (!bills[0]) throw new PosBillNotFoundForTicketError();
-    const bill = bills[0];
-
-    const orderNo = await nextOrderNo(client, userId);
-    const { rows: orderRows } = await client.query<OrderRow>(
-      `INSERT INTO pos_orders
-         (user_id, order_no, status, channel, customer_name, total_amount, bill_id)
-       VALUES ($1, $2, 'accepted', 'pos', $3, $4, $5)
-       RETURNING ${ORDER_RETURN}`,
-      [userId, orderNo, `หน้าร้าน ${bill.bill_no}`, bill.total_amount, billId],
-    );
-    const orderId = orderRows[0].id;
-
-    // ก็อป items + ตัวเลือกจาก snapshot ของบิล
-    const { rows: billItems } = await client.query<{
-      id: string;
-      product_id: string | null;
-      product_name: string;
-      unit_sell_price: string;
-      quantity: string;
-      line_total: string;
-      sort_order: number;
-      note: string | null;
-    }>(
-      `SELECT id, product_id, product_name, unit_sell_price::text,
-              quantity::text, line_total::text, sort_order, note
-       FROM pos_bill_items WHERE bill_id = $1
-       ORDER BY sort_order ASC`,
-      [billId],
-    );
-
-    for (const bi of billItems) {
-      const { rows: itemRows } = await client.query<{ id: string }>(
-        `INSERT INTO pos_order_items
-           (order_id, product_id, product_name, unit_sell_price, quantity, line_total,
-            sort_order, note)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id`,
-        [
-          orderId,
-          bi.product_id,
-          bi.product_name,
-          bi.unit_sell_price,
-          bi.quantity,
-          bi.line_total,
-          bi.sort_order,
-          bi.note,
-        ],
-      );
-      await client.query(
-        `INSERT INTO pos_order_item_modifiers
-           (order_item_id, modifier_id, modifier_name, price_delta, sort_order)
-         SELECT $1, bim.modifier_id, bim.modifier_name, bim.price_delta, bim.sort_order
-         FROM pos_bill_item_modifiers bim
-         WHERE bim.bill_item_id = $2`,
-        [itemRows[0].id, bi.id],
-      );
-    }
-
+    row = await createPaidOrderInTransaction(client, userId, billId);
     await client.query("COMMIT");
-    const items = await loadOrderItems([orderId]);
-    return mapOrder(orderRows[0], items.get(orderId) ?? []);
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+  const items = await loadOrderItems([row.id]);
+  return mapOrder(row, items.get(row.id) ?? []);
+}
+
+export async function createPaidOrderInTransaction(
+  client: PoolClient,
+  userId: string,
+  billId: string,
+): Promise<OrderRow> {
+  const { rows: bills } = await client.query<{ bill_no: string; total_amount: string }>(
+    `SELECT bill_no, total_amount::text FROM pos_bills
+     WHERE id = $2 AND user_id = $1 AND status = 'paid' FOR UPDATE`,
+    [userId, billId],
+  );
+  const bill = bills[0];
+  if (!bill) throw new PosBillNotFoundForTicketError();
+
+  const { rows: existing } = await client.query<OrderRow>(
+    `SELECT ${ORDER_RETURN} FROM pos_orders WHERE user_id = $1 AND bill_id = $2`,
+    [userId, billId],
+  );
+  if (existing[0]) return existing[0];
+
+  const orderNo = await nextOrderNo(client, userId);
+  const { rows: orderRows } = await client.query<OrderRow>(
+    `INSERT INTO pos_orders
+       (user_id, order_no, status, channel, customer_name, total_amount, bill_id, payment_timing)
+     VALUES ($1, $2, 'accepted', 'pos', $3, $4, $5, 'before')
+     RETURNING ${ORDER_RETURN}`,
+    [userId, orderNo, `หน้าร้าน ${bill.bill_no}`, bill.total_amount, billId],
+  );
+  const orderId = orderRows[0].id;
+
+  // ก็อป items + ตัวเลือกจาก snapshot ของบิล
+  const { rows: billItems } = await client.query<{
+    id: string;
+    product_id: string | null;
+    product_name: string;
+    unit_sell_price: string;
+    quantity: string;
+    line_total: string;
+    sort_order: number;
+    note: string | null;
+  }>(
+    `SELECT id, product_id, product_name, unit_sell_price::text,
+            quantity::text, line_total::text, sort_order, note
+     FROM pos_bill_items WHERE bill_id = $1
+     ORDER BY sort_order ASC`,
+    [billId],
+  );
+
+  for (const bi of billItems) {
+    const { rows: itemRows } = await client.query<{ id: string }>(
+      `INSERT INTO pos_order_items
+         (order_id, product_id, product_name, unit_sell_price, quantity, line_total,
+          sort_order, note)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id`,
+      [
+        orderId,
+        bi.product_id,
+        bi.product_name,
+        bi.unit_sell_price,
+        bi.quantity,
+        bi.line_total,
+        bi.sort_order,
+        bi.note,
+      ],
+    );
+    await client.query(
+      `INSERT INTO pos_order_item_modifiers
+         (order_item_id, modifier_id, modifier_name, price_delta, sort_order)
+       SELECT $1, bim.modifier_id, bim.modifier_name, bim.price_delta, bim.sort_order
+       FROM pos_bill_item_modifiers bim
+       WHERE bim.bill_item_id = $2`,
+      [itemRows[0].id, bi.id],
+    );
+  }
+  return orderRows[0];
 }
 
 async function loadOrderItems(
@@ -1016,6 +1047,7 @@ export async function getOrderByAccessToken(
       } | null;
       /** token เมนูร้าน — ปุ่ม "สั่งอีกครั้ง" กลับเข้าแอป */
       publicMenuToken: string | null;
+      tableRoundId?: string;
     })
   | null
 > {
@@ -1089,6 +1121,10 @@ export async function getOrderByAccessToken(
           }
         : null,
     publicMenuToken: rows[0].public_menu_token,
+    tableRoundId: tableRoundsEnabled() ? (await pool.query<{ table_round_id: string }>(
+      `SELECT o.table_round_id FROM pos_orders o JOIN pos_table_rounds r ON r.id = o.table_round_id
+       WHERE o.access_token = $1 AND o.status <> 'cancelled' AND r.closed_at IS NULL`, [accessToken],
+    )).rows[0]?.table_round_id : undefined,
   };
 }
 
@@ -1184,8 +1220,8 @@ export async function listPosOrders(
   const statusFilter = opts?.activeOnly
     ? ` AND status IN ('pending', 'accepted', 'cooking', 'ready')`
     : "";
-  const { rows } = await pool.query<OrderRow & { customer_msg_count: string }>(
-    `SELECT ${ORDER_RETURN},
+  const { rows } = await pool.query<OrderRow & { customer_msg_count: string; table_round_id: string | null }>(
+    `SELECT ${ORDER_RETURN}, ${tableRoundsEnabled() ? "table_round_id" : "NULL AS table_round_id"},
             (SELECT COUNT(*) FROM pos_order_messages m
              WHERE m.order_id = pos_orders.id AND m.sender = 'customer')::text
               AS customer_msg_count
@@ -1200,6 +1236,7 @@ export async function listPosOrders(
     rows.map((r) => ({
       ...mapOrder(r, items.get(r.id) ?? []),
       customerMsgCount: Number(r.customer_msg_count) || 0,
+      tableRoundId: r.table_round_id ?? undefined,
     })),
   );
 }
@@ -1227,6 +1264,13 @@ export async function updatePosOrderStatus(
       [userId, orderId],
     );
     if (!rows[0]) throw new PosOrderNotFoundError();
+    if (input.billId && tableRoundsEnabled()) {
+      const { rowCount } = await client.query(
+        "SELECT 1 FROM pos_orders WHERE user_id = $1 AND id = $2 AND table_round_id IS NOT NULL",
+        [userId, orderId],
+      );
+      if (rowCount) throw new PosOrderTransitionError();
+    }
     const current = rows[0].status as PosOrderStatus;
     if (!ALLOWED_TRANSITIONS[current].includes(input.status)) {
       throw new PosOrderTransitionError();

@@ -1,6 +1,7 @@
 import "server-only";
 
 import OpenAI from "openai";
+import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
 import {
   EXPENSE_CATEGORIES,
@@ -44,7 +45,7 @@ function emptyParsed(reply: string, error = false): ParsedEntry {
 function getClient(): OpenAI | null {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  return new OpenAI({ apiKey });
+  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -169,9 +170,9 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
             },
             metric: {
               type: "string",
-              enum: ["summary", "on_hand", "category"],
+              enum: ["summary", "on_hand", "category", "income_by_method"],
               description:
-                "summary=กำไร/รายรับ/รายจ่าย, on_hand=เงินคงเหลือ, category=แยกตามหมวด",
+                "summary=กำไร/รายรับ/รายจ่าย, on_hand=เงินคงเหลือ, category=แยกตามหมวด, income_by_method=ยอดรับแยกเงินสดกับเงินโอนในช่วงที่ถาม",
             },
           },
           required: ["period", "metric"],
@@ -182,13 +183,13 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
   ];
 }
 
-function buildPrompt(text: string, todayDate: string): string {
+function buildPrompt(todayDate: string): string {
   return (
-    `ผู้ใช้พิมพ์: "${text}"\n` +
     `วันนี้คือ ${todayDate}\n` +
     "เลือกการทำงานที่เหมาะสม:\n" +
     "- ถ้าเป็นการบันทึกรายรับ/รายจ่ายที่ชัดเจน (เช่น 'ซื้อกาแฟ 100') → เรียก record_entry\n" +
     "- ถ้าถามสรุปการเงิน กำไร รายรับ รายจ่าย เงินคงเหลือ หรือหมวดค่าใช้จ่าย → เรียก get_financial_summary เท่านั้น (ห้ามตอบสรุปเป็นข้อความเอง)\n" +
+    "- ถ้าถามยอดรับหรือยอดขายแยกเงินสดกับเงินโอน เช่น 'วันนี้ยอดขายเท่าไร แยกสดกับโอน' → ใช้ metric=income_by_method ถ้าถามว่าเงินเหลือเท่าไร → ใช้ metric=on_hand\n" +
     "- ถ้าทักทาย คุยทั่วไป หรือไม่ใช่ทั้งสองอย่าง → ตอบเป็นข้อความภาษาไทยโดยไม่เรียก tool\n" +
     "สำหรับ record_entry: ถ้าข้อมูลไม่พอ (ไม่มีจำนวนเงิน) ใส่ reply ถามกลับ ห้ามเดา amount\n" +
     "สำหรับ record_entry: หมวดหมู่เลือก key จาก list เท่านั้น\n" +
@@ -208,18 +209,33 @@ function parseToolArgs(argumentsJson: string): Record<string, unknown> {
 export async function parseUserMessage(
   text: string,
   todayDate: string,
+  recentQuestions: readonly string[] = [],
 ): Promise<RizqAction> {
+  const periodFollowUp = getRizqFollowUpPeriod(text);
+  if (periodFollowUp === "unsupported" || periodFollowUp === "event") {
+    return { type: "reply", reply: RIZQ_UNSUPPORTED_PERIOD };
+  }
+  if (periodFollowUp && recentQuestions.length === 0) {
+    return { type: "reply", reply: RIZQ_CLARIFY_METRIC };
+  }
   const client = getClient();
   if (!client) {
     return { type: "error", reply: "Rizq ยังไม่พร้อม" };
   }
 
   try {
+    const tools = buildTools(todayDate);
     const completion = await client.chat.completions.create({
       model: CHAT_PARSE_MODEL,
-      tools: buildTools(todayDate),
+      tools: periodFollowUp
+        ? tools.filter((tool) => tool.type === "function" && tool.function.name === "get_financial_summary")
+        : tools,
       tool_choice: "auto",
-      messages: [{ role: "user", content: buildPrompt(text, todayDate) }],
+      messages: [
+        { role: "system", content: `${buildPrompt(todayDate)}\n${RIZQ_HISTORY_PROMPT}` },
+        ...recentQuestions.map((content) => ({ role: "user" as const, content })),
+        { role: "user", content: text },
+      ],
     });
 
     const message = completion.choices[0]?.message;
@@ -231,12 +247,12 @@ export async function parseUserMessage(
         const out = parseToolArgs(call.function.arguments);
 
         if (call.function.name === "get_financial_summary") {
-          const period = typeof out.period === "string" ? out.period : "month";
+          const period = periodFollowUp ?? (typeof out.period === "string" ? out.period : "month");
           const metric = typeof out.metric === "string" ? out.metric : "summary";
           return { type: "query", period, metric };
         }
 
-        if (call.function.name === "record_entry") {
+        if (!periodFollowUp && call.function.name === "record_entry") {
           const entry = parseRecordArgs(out);
           if (entry.reply) {
             return { type: "reply", reply: entry.reply };

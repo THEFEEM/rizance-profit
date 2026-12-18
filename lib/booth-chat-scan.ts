@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { NoAiResult } from "@/lib/consume-ai-request";
 import { NextResponse } from "next/server";
 import { scanReceipt, scanSlip } from "@/lib/ai-slip";
 import { buildReceiptCardData } from "@/lib/chat-queries";
@@ -33,6 +34,7 @@ export async function handleBoothChatImage(
   userId: string,
   boothId: string,
   input: BoothChatScanInput,
+  noResult: NoAiResult,
 ): Promise<NextResponse> {
   const { imageBase64, mediaType, kind, slipType, thumbnail, caption } = input;
 
@@ -60,7 +62,7 @@ export async function handleBoothChatImage(
   if (!booth) {
     const aiMsg = await insertBoothChatMessage(userId, boothId, {
       role: "assistant",
-      content: BOOTH_ENTRY_REASON_MESSAGES.booth_not_found,
+      content: noResult(BOOTH_ENTRY_REASON_MESSAGES.booth_not_found),
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }
@@ -94,10 +96,10 @@ export async function handleBoothChatImage(
     scanCaption,
   );
 
-  if (result.amount == null || result.confidence === "low") {
+  if (result.amount == null || result.amount <= 0 || result.confidence === "low") {
     const aiMsg = await insertBoothChatMessage(userId, boothId, {
       role: "assistant",
-      content: UNCLEAR_SLIP_MESSAGE,
+      content: noResult(UNCLEAR_SLIP_MESSAGE),
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }
@@ -118,7 +120,7 @@ export async function handleBoothChatImage(
     if (!created.ok) {
       const aiMsg = await insertBoothChatMessage(userId, boothId, {
         role: "assistant",
-        content: BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง",
+        content: noResult(BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง"),
       });
       return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
     }
@@ -154,7 +156,7 @@ export async function handleBoothChatImage(
   if (!created.ok) {
     const aiMsg = await insertBoothChatMessage(userId, boothId, {
       role: "assistant",
-      content: BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง",
+      content: noResult(BOOTH_ENTRY_REASON_MESSAGES[created.reason] ?? "บันทึกไม่ได้ — ลองใหม่อีกครั้ง"),
     });
     return NextResponse.json({ data: { messages: [userMsg, aiMsg] } });
   }

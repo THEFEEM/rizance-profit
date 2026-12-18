@@ -72,6 +72,7 @@ export const closePosBillSchema = z
       .optional(),
     /** ผูกบิลเข้าออเดอร์ใน transaction เดียว (กันบิลกำพร้า) */
     linkOrderId: z.string().uuid().optional(),
+    queueAfterPayment: z.boolean().optional(),
     /** Campaign (0074) — server คำนวณส่วนลดเองทั้งหมด client บอกได้แค่ "ใบไหน" */
     campaignId: z.string().uuid().optional(),
     /**
@@ -96,6 +97,10 @@ export const closePosBillSchema = z
       (v) => (typeof v === "string" ? v.trim() : v),
       z.string().min(1).max(80).optional(),
     ),
+  })
+  .refine((d) => !d.queueAfterPayment || !d.linkOrderId, {
+    message: "Cannot queue a new order when the bill closes an existing order",
+    path: ["queueAfterPayment"],
   })
   .refine((d) => d.items.length > 0 || (d.combos?.length ?? 0) > 0, {
     message: "ตะกร้าว่าง — ต้องมีสินค้าหรือคอมโบอย่างน้อย 1 รายการ",
@@ -405,6 +410,8 @@ export const adjustIngredientSchema = z.object({
 // --- Public QR orders --------------------------------------------------------
 
 export const publicOrderSchema = z.object({
+  roundId: z.string().uuid().optional(),
+  requestId: z.string().uuid().optional(),
   token: z.string().uuid(),
   customerName: z
     .preprocess((v) => (typeof v === "string" ? v.trim() : v), z.string().min(1).max(80))

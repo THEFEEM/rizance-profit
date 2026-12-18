@@ -5,7 +5,6 @@ import Image from "next/image";
 import { useEffect, useState } from "react";
 import { Menu, X } from "lucide-react";
 import { btnPrimary, focusRing } from "./shared/ui";
-import { InstallAppButton } from "./InstallAppButton";
 
 const NAV = [
   { label: "ฟีเจอร์", href: "#features" },
@@ -62,17 +61,17 @@ export function StickyHeader() {
             ))}
           </div>
 
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-2 sm:gap-6">
             <Link
               href="/login"
               className={`hidden rounded-md text-[14.5px] text-[var(--rz-muted)] transition-colors hover:text-[var(--rz-text)] md:inline ${focusRing}`}
             >
               เข้าสู่ระบบ
             </Link>
-            <InstallAppButton label="ติดตั้งแอป" className={btnPrimary} />
+            <Link href="/register" className={`${btnPrimary} max-sm:px-3`}>เริ่มใช้ฟรี</Link>
             <button
               type="button"
-              className={`flex text-[var(--rz-text)] md:hidden ${focusRing} rounded-md`}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center text-[var(--rz-text)] md:hidden ${focusRing} rounded-md`}
               onClick={() => setNavOpen((v) => !v)}
               aria-label="เมนู"
               aria-expanded={navOpen}

@@ -1,3 +1,4 @@
+import { InactiveShopCategoryError } from "@/lib/shop-category-queries";
 import { NextRequest, NextResponse } from "next/server";
 import { getUserId } from "@/lib/session";
 import { expenseSchema, fieldErrorsFrom } from "@/lib/validation";
@@ -23,8 +24,15 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const expense = await createExpense(userId, parsed.data);
-  return NextResponse.json({ data: expense }, { status: 201 });
+  try {
+    const entry = await createExpense(userId, parsed.data);
+    return NextResponse.json({ data: entry }, { status: 201 });
+  } catch (error) {
+    if (error instanceof InactiveShopCategoryError) {
+      return NextResponse.json({ error: { message: "หมวดนี้ไม่พร้อมใช้งาน กรุณาเลือกหมวดอื่น" } }, { status: 409 });
+    }
+    throw error;
+  }
 }
 
 export async function GET(req: NextRequest) {

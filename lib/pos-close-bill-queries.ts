@@ -12,10 +12,12 @@ import { applyPartnerBenefit, type PartnerApplied } from "@/lib/pos-partner-quer
 import type { PartnerEngineLine } from "@/lib/pos-partner-engine";
 import { isPosPlanAllowed } from "@/lib/pos-config";
 import { resolveActivePlan } from "@/lib/subscription-plan";
+import { lockOpenRound, PosTableRoundError, tableRoundsEnabled } from "@/lib/pos-table-rounds";
 import { lockShopUser } from "@/lib/shop-profit-withdrawal-queries";
 import { postPosBillJournal } from "@/lib/pos-posting-adapter";
 import { resolveCartModifiers, type SelectedModifier } from "@/lib/pos-modifier-queries";
 import { deductIngredientsForBill } from "@/lib/pos-ingredient-queries";
+import { createPaidOrderInTransaction } from "@/lib/pos-order-queries";
 import {
   PosInvalidPhoneError,
   earnPointsForBill,
@@ -307,9 +309,10 @@ export class PosCampaignRejectedError extends Error {
 export async function closePosBill(
   userId: string,
   input: ClosePosBillInput,
+  round?: { roundId: string; expectedTotal: string; expectedOrderIds: string[]; keepOpen?: boolean },
 ): Promise<ClosePosBillResult> {
   // ตะกร้าว่างจริง = ไม่มีทั้งสินค้าเดี่ยวและคอมโบ (เช็คซ้ำหลังกางคอมโบด้วย)
-  if (input.items.length === 0 && (input.combos?.length ?? 0) === 0) {
+  if (!round && input.items.length === 0 && (input.combos?.length ?? 0) === 0) {
     throw new PosEmptyCartError();
   }
 
@@ -326,6 +329,27 @@ export async function closePosBill(
     await lockShopUser(client, userId);
     await assertPosSubscription(client, userId);
 
+    let roundOrderIds: string[] = [];
+    if (round) {
+      await lockOpenRound(client, userId, round.roundId);
+      if (!round.keepOpen) {
+        const { rowCount } = await client.query(
+          "SELECT 1 FROM pos_orders WHERE user_id = $1 AND table_round_id = $2 AND bill_id IS NOT NULL LIMIT 1",
+          [userId, round.roundId],
+        );
+        if (rowCount) throw new PosTableRoundError("table_round_changed");
+      }
+      const { rows } = await client.query<{ id: string; status: string }>(
+        `SELECT id, status FROM pos_orders WHERE user_id = $1 AND table_round_id = $2
+         AND status <> 'cancelled' AND bill_id IS NULL ORDER BY id FOR UPDATE`,
+        [userId, round.roundId],
+      );
+      if (rows.some(o => o.status === "pending")) throw new PosTableRoundError("table_round_pending");
+      roundOrderIds = rows.map(o => o.id);
+      if (JSON.stringify(roundOrderIds) !== JSON.stringify([...round.expectedOrderIds].sort())) {
+        throw new PosTableRoundError("table_round_changed");
+      }
+    }
     const billNo = await nextBillNo(client, userId, entryDate);
 
     /**
@@ -359,12 +383,28 @@ export async function closePosBill(
       }
     }
 
-    if (input.items.length === 0 && comboExpanded.length === 0) {
+    if (!round && input.items.length === 0 && comboExpanded.length === 0) {
       throw new PosEmptyCartError();
     }
 
     // ล็อกสินค้าทั้งของบรรทัดปกติและของคอมโบพร้อมกัน — กัน deadlock จากการล็อกสองรอบ
+    const roundLines = round ? (await client.query<{
+      product_id: string; product_name: string; quantity: string; note: string | null;
+      unit_sell_price: string; line_total: string; combo_id: string | null; combo_name: string | null;
+      modifiers: SelectedModifier[];
+    }>(
+      `SELECT i.product_id, i.product_name, i.quantity::text, i.note, i.unit_sell_price::text, i.line_total::text,
+        i.combo_id, i.combo_name, COALESCE((SELECT json_agg(json_build_object(
+          'id', m.modifier_id, 'groupId', '', 'name', m.modifier_name, 'priceDelta', m.price_delta::text)
+          ORDER BY m.sort_order) FROM pos_order_item_modifiers m WHERE m.order_item_id = i.id), '[]') AS modifiers
+       FROM pos_order_items i JOIN pos_orders o ON o.id = i.order_id
+       WHERE o.user_id = $1 AND o.id = ANY($2::uuid[])
+       ORDER BY o.created_at, o.id, i.sort_order, i.id`,
+      [userId, roundOrderIds],
+    )).rows : [];
+    if (round && !roundLines.length) throw new PosEmptyCartError();
     const productIds = [
+      ...roundLines.map(line => line.product_id),
       ...input.items.map((i) => i.productId),
       ...comboExpanded.map((c) => c.productId),
     ];
@@ -446,6 +486,16 @@ export async function closePosBill(
      * ⚠️ Coupon = Revenue Reduction (การตัดสินใจธุรกิจที่ล็อกไว้):
      *    line_total ที่ลดแล้วไหลเข้ารายได้ตามปกติ = รายได้ลดจริง ไม่มี journal เพิ่ม
      */
+    for (const [sortOrder, line] of roundLines.entries()) {
+      const product = products.get(line.product_id)!;
+      computedLines.push({
+        product: { ...product, name: line.product_name }, qty: Number(line.quantity), note: line.note,
+        unitSellPrice: line.unit_sell_price, lineTotal: line.line_total,
+        lineCost: lineMoney(product.cost_price, Number(line.quantity)), sortOrder,
+        selectedModifiers: line.modifiers, listUnitPrice: null, discountSource: null,
+        comboId: line.combo_id, comboName: line.combo_name,
+      });
+    }
     let campaignApplied: {
       campaignId: string;
       campaignName: string;
@@ -647,6 +697,9 @@ export async function closePosBill(
 
     // Cash Payment invariant — ตรวจกับส่วนเงินสดของยอดจริง (หลังส่วนลด/หุ้นส่วน/voucher ที่ server ตัดสิน)
     // ก่อน INSERT ใด ๆ → ไม่พอ = โยนทิ้ง ไม่มีบิลครึ่งใบ
+    if (round && toCents(round.expectedTotal) !== toCents(totalAmount)) {
+      throw new PosTableRoundError("table_round_changed");
+    }
     const cash = settleCash(payments, input.cashReceived);
 
     const billMethod = payments.length === 1 ? payments[0].method : "split";
@@ -862,10 +915,28 @@ export async function closePosBill(
         `UPDATE pos_orders
          SET bill_id = $3, updated_at = now()
          WHERE id = $2 AND user_id = $1 AND bill_id IS NULL
-           AND status NOT IN ('cancelled')`,
+           AND status NOT IN ('cancelled') ${tableRoundsEnabled() ? "AND table_round_id IS NULL" : ""}`,
         [userId, input.linkOrderId, mappedBill.id],
       );
       if (!rowCount) throw new PosOrderLinkFailedError();
+    }
+
+    if (round) {
+      await client.query(
+        "UPDATE pos_orders SET bill_id = $3, updated_at = now() WHERE user_id = $1 AND id = ANY($2::uuid[])",
+        [userId, roundOrderIds, mappedBill.id],
+      );
+      if (round.keepOpen) {
+        await client.query(
+          "UPDATE pos_table_rounds SET bill_requested_at = NULL WHERE user_id = $1 AND id = $2",
+          [userId, round.roundId],
+        );
+      } else {
+        await client.query(
+          "UPDATE pos_table_rounds SET closed_at = now(), bill_id = $3 WHERE user_id = $1 AND id = $2",
+          [userId, round.roundId, mappedBill.id],
+        );
+      }
     }
 
     // Campaign usage — transaction เดียวกับบิล: บิลล้ม usage หาย, usage ล้ม บิลไม่เกิด
@@ -951,9 +1022,13 @@ export async function closePosBill(
       }
     }
 
+    const paidOrder = input.queueAfterPayment && !input.linkOrderId
+      ? await createPaidOrderInTransaction(client, userId, mappedBill.id)
+      : undefined;
     await client.query("COMMIT");
 
     return {
+      orderNo: paidOrder?.order_no,
       bill: mappedBill,
       items: insertedItems,
       payments: insertedPayments,

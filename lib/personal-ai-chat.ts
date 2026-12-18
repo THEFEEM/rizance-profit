@@ -58,7 +58,7 @@ export function buildPersonalRizqSystemPrompt(todayDate: string): string {
 function getClient(): OpenAI | null {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  return new OpenAI({ apiKey });
+  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
 }
 
 function isValidDateString(value: unknown): value is string {

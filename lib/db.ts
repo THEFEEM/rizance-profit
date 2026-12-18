@@ -1,4 +1,5 @@
-import { Pool, types } from "pg";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Pool, types, type PoolClient } from "pg";
 import { pgPoolOptions } from "@/lib/pg-config";
 
 // NUMERIC (OID 1700) comes back from pg as a string by default, which is
@@ -33,10 +34,17 @@ if (process.env.NODE_ENV !== "production") {
   globalForPg.__rizancePgPool = pool;
 }
 
+const transactionClient = new AsyncLocalStorage<PoolClient>();
+
+// Keep the credit and the chat result (including any financial entry) in one transaction.
+export function runAiRequestQueries<T>(client: PoolClient, work: () => Promise<T>): Promise<T> {
+  return transactionClient.run(client, work);
+}
+
 // Thin query helper so callers in lib/queries.ts stay terse.
 export function query<T extends Record<string, unknown> = Record<string, unknown>>(
   text: string,
   params?: unknown[],
 ) {
-  return pool.query<T>(text, params as never[]);
+  return (transactionClient.getStore() ?? pool).query<T>(text, params as never[]);
 }

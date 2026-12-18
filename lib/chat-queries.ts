@@ -211,7 +211,7 @@ export async function listChatMessages(
     `SELECT id, role, content, image_thumb, entry_id, entry_kind, card_data, created_at
      FROM chat_messages
      WHERE user_id = $1
-     ORDER BY created_at DESC
+     ORDER BY created_at DESC, role ASC, id DESC
      LIMIT $2`,
     [userId, limit],
   );

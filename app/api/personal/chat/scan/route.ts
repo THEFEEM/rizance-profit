@@ -1,10 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handlePersonalChatImage } from "@/lib/personal-chat-scan";
-import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
-import {
-  getActiveSubscriptionPlan,
-  tokenQuotaExceededResponse,
-} from "@/lib/subscription-user";
+import { consumeAiRequest } from "@/lib/consume-ai-request";
 import { getCurrentUser } from "@/lib/session";
 import { personalApiGuard } from "@/lib/mode-access";
 
@@ -36,19 +32,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
   }
 
-  const activePlan = await getActiveSubscriptionPlan(user.id);
-  const scope = resolveTokenScope("personal", activePlan);
-  const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
-  if (!check.allowed) {
-    return tokenQuotaExceededResponse(check);
-  }
-
-  return handlePersonalChatImage(user.id, {
-    imageBase64,
-    mediaType,
-    kind,
-    slipType,
-    thumbnail,
-    caption,
-  });
+  return consumeAiRequest(req, user.id, "scan_slip", { mode: "personal" }, (noResult) =>
+    handlePersonalChatImage(user.id, {
+      imageBase64,
+      mediaType,
+      kind,
+      slipType,
+      thumbnail,
+      caption,
+    }, noResult),
+  );
 }

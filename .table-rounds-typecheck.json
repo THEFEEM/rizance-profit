@@ -1,0 +1,28 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "react/jsx-dev-runtime": [
+        "C:/Rizance/rizance-credit-refund-release/node_modules/@types/react/jsx-dev-runtime.d.ts"
+      ],
+      "react-dom/*": [
+        "C:/Rizance/rizance-credit-refund-release/node_modules/@types/react-dom/*",
+        "C:/Rizance/rizance-credit-refund-release/node_modules/react-dom/*"
+      ],
+      "@/*": [
+        "./*"
+      ],
+      "*": [
+        "C:/Rizance/rizance-credit-refund-release/node_modules/@types/*",
+        "C:/Rizance/rizance-credit-refund-release/node_modules/*"
+      ],
+      "react/jsx-runtime": [
+        "C:/Rizance/rizance-credit-refund-release/node_modules/@types/react/jsx-runtime.d.ts"
+      ]
+    },
+    "typeRoots": [
+      "C:/Rizance/rizance-credit-refund-release/node_modules/@types"
+    ]
+  }
+}

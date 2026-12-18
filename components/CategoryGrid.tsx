@@ -7,12 +7,14 @@ export function CategoryGrid<T extends string>({
   onChange,
   columns = 3,
   accent = "green",
+  trailing,
 }: {
   options: readonly { value: T; label: string; icon: ReactNode; badge?: string }[];
   value: T;
   onChange: (value: T) => void;
   columns?: 2 | 3 | 4;
   accent?: "green" | "amber" | "rose";
+  trailing?: ReactNode;
 }) {
   const active =
     accent === "rose"
@@ -29,15 +31,16 @@ export function CategoryGrid<T extends string>({
     columns === 4 ? "grid-cols-4" : columns === 3 ? "grid-cols-3" : "grid-cols-2";
 
   return (
-    <div className={`grid min-w-0 gap-2 ${colClass}`} role="radiogroup">
+    <div className={`grid min-w-0 gap-2 ${colClass}`} role={trailing ? "group" : "radiogroup"}>
       {options.map((opt) => {
         const selected = value === opt.value;
         return (
           <button
             key={opt.value}
             type="button"
-            role="radio"
-            aria-checked={selected}
+            role={trailing ? undefined : "radio"}
+            aria-checked={trailing ? undefined : selected}
+            aria-pressed={trailing ? selected : undefined}
             onClick={() => onChange(opt.value)}
             // min-h-12 = 48px ≥ 44px touch target · min-w-0 + break-words กัน label ไทยยาวดัน grid ล้น
             // touch-manipulation ตัด double-tap zoom delay · select-none กันไฮไลต์ข้อความตอนกดค้าง
@@ -63,6 +66,7 @@ export function CategoryGrid<T extends string>({
           </button>
         );
       })}
+      {trailing}
     </div>
   );
 }

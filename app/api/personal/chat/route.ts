@@ -17,29 +17,24 @@ import {
   type PersonalChatMessageRow,
 } from "@/lib/personal-chat-queries";
 import type { ChatCardData } from "@/lib/chat-types";
-import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
-import {
-  getActiveSubscriptionPlan,
-  tokenQuotaExceededResponse,
-} from "@/lib/subscription-user";
+import { consumeAiRequest } from "@/lib/consume-ai-request";
 import { getCurrentUser } from "@/lib/session";
 import { personalApiGuard } from "@/lib/mode-access";
 
 async function replyAssistant(
   userId: string,
   content: string,
-): Promise<NextResponse> {
-  const aiMsg = await insertPersonalChatMessage(userId, {
+) {
+  return insertPersonalChatMessage(userId, {
     role: "assistant",
     content,
   });
-  return NextResponse.json({ data: { messages: [aiMsg] } });
 }
 
 async function recordEntry(
   userId: string,
   parsed: ParsedPersonalEntry,
-): Promise<NextResponse> {
+) {
   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
     return replyAssistant(
       userId,
@@ -76,14 +71,12 @@ async function recordEntry(
       confidence: parsed.confidence,
     };
 
-    const aiMsg = await insertPersonalChatMessage(userId, {
+    return insertPersonalChatMessage(userId, {
       role: "assistant",
       entryId: entry.id,
       entryKind: "income",
       cardData,
     });
-
-    return NextResponse.json({ data: { messages: [aiMsg] } });
   }
 
   const category = normalizePersonalExpenseCategory(parsed.category);
@@ -105,14 +98,12 @@ async function recordEntry(
     confidence: parsed.confidence,
   };
 
-  const aiMsg = await insertPersonalChatMessage(userId, {
+  return insertPersonalChatMessage(userId, {
     role: "assistant",
     entryId: entry.id,
     entryKind: "expense",
     cardData,
   });
-
-  return NextResponse.json({ data: { messages: [aiMsg] } });
 }
 
 export async function POST(req: NextRequest) {
@@ -149,21 +140,16 @@ export async function POST(req: NextRequest) {
   };
 
   if (typeof imageBase64 === "string" && imageBase64.trim() !== "") {
-    const activePlan = await getActiveSubscriptionPlan(user.id);
-    const scope = resolveTokenScope("personal", activePlan);
-    const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
-    if (!check.allowed) {
-      return tokenQuotaExceededResponse(check);
-    }
-
-    return handlePersonalChatImage(user.id, {
-      imageBase64,
-      mediaType,
-      kind,
-      slipType,
-      thumbnail,
-      caption,
-    });
+    return consumeAiRequest(req, user.id, "scan_slip", { mode: "personal" }, (noResult) =>
+      handlePersonalChatImage(user.id, {
+        imageBase64,
+        mediaType,
+        kind,
+        slipType,
+        thumbnail,
+        caption,
+      }, noResult),
+    );
   }
 
   if (typeof text !== "string" || text.trim() === "") {
@@ -172,32 +158,30 @@ export async function POST(req: NextRequest) {
 
   const trimmed = text.trim();
 
-  await insertPersonalChatMessage(user.id, { role: "user", content: trimmed });
+  return consumeAiRequest(req, user.id, "rizq_chat", { mode: "personal" }, async (noResult) => {
+    const userMessage = await insertPersonalChatMessage(user.id, { role: "user", content: trimmed });
 
-  const activePlan = await getActiveSubscriptionPlan(user.id);
-  const scope = resolveTokenScope("personal", activePlan);
-  const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
-  if (!check.allowed) {
-    return tokenQuotaExceededResponse(check);
-  }
+    const action = await parsePersonalUserMessage(trimmed, today());
 
-  const action = await parsePersonalUserMessage(trimmed, today());
+    const respond = async (message: Promise<typeof userMessage>) =>
+      NextResponse.json({ data: { userMessage, messages: [await message] } });
 
-  switch (action.type) {
-    case "error":
-      return replyAssistant(user.id, "ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง");
+    switch (action.type) {
+      case "error":
+        return respond(replyAssistant(user.id, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
 
-    case "reply":
-      return replyAssistant(user.id, action.reply);
+      case "reply":
+        return respond(replyAssistant(user.id, action.reply));
 
-    case "record":
-      return recordEntry(user.id, action.entry);
+      case "record":
+        return respond(recordEntry(user.id, action.entry));
 
-    case "query": {
-      const answer = await formatPersonalSummaryAnswer(user.id, action.period);
-      return replyAssistant(user.id, answer);
+      case "query": {
+        const answer = await formatPersonalSummaryAnswer(user.id, action.period);
+        return respond(replyAssistant(user.id, answer));
+      }
     }
-  }
+  });
 }
 
 export async function GET() {

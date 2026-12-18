@@ -16,7 +16,7 @@ export function CapabilitiesGrid() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {CAPS.map((c, i) => (
             <Reveal key={c.title} delay={i * 80}>
-              <div className="group h-full rounded-2xl border border-[var(--rz-border)] bg-[var(--rz-card)] p-6 transition-[transform,border-color,box-shadow] duration-[250ms] ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-[3px] hover:border-[rgba(74,222,158,0.4)] hover:shadow-[0_20px_40px_-20px_rgba(0,0,0,0.5)] motion-reduce:transition-none motion-reduce:hover:translate-y-0">
+              <div className="h-full rounded-2xl border border-[var(--rz-border)] bg-[var(--rz-card)] p-6">
                 <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--rz-logo-bg)] text-[var(--rz-green)]">
                   <c.icon size={20} />
                 </div>

@@ -3,6 +3,7 @@ import { parseUserMessage, type ParsedEntry } from "@/lib/ai-chat";
 import {
   categoryLabelOf,
   insertChatMessage,
+  listChatMessages,
   type ChatCardData,
 } from "@/lib/chat-queries";
 import {
@@ -15,29 +16,25 @@ import {
   formatFinancialAnswer,
   getFinancialContext,
 } from "@/lib/rizq-summary";
-import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
-import {
-  getActiveSubscriptionPlan,
-  tokenQuotaExceededResponse,
-} from "@/lib/subscription-user";
+import { consumeAiRequest } from "@/lib/consume-ai-request";
+import { getRizqFollowUpPeriod, recentRizqQuestions } from "@/lib/rizq-context";
 import { getCurrentUser } from "@/lib/session";
 import type { PaymentMethod } from "@/types";
 
 async function replyAssistant(
   userId: string,
   content: string,
-): Promise<NextResponse> {
-  const aiMsg = await insertChatMessage(userId, {
+) {
+  return insertChatMessage(userId, {
     role: "assistant",
     content,
   });
-  return NextResponse.json({ data: { messages: [aiMsg] } });
 }
 
 async function recordEntry(
   userId: string,
   parsed: ParsedEntry,
-): Promise<NextResponse> {
+) {
   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
     return replyAssistant(
       userId,
@@ -76,14 +73,12 @@ async function recordEntry(
       confidence: parsed.confidence,
     };
 
-    const aiMsg = await insertChatMessage(userId, {
+    return insertChatMessage(userId, {
       role: "assistant",
       entryId: entry.id,
       entryKind: "income",
       cardData,
     });
-
-    return NextResponse.json({ data: { messages: [aiMsg] } });
   }
 
   const category = normalizeExpenseCategory(parsed.category, "expense_misc");
@@ -106,14 +101,12 @@ async function recordEntry(
     confidence: parsed.confidence,
   };
 
-  const aiMsg = await insertChatMessage(userId, {
+  return insertChatMessage(userId, {
     role: "assistant",
     entryId: entry.id,
     entryKind: "expense",
     cardData,
   });
-
-  return NextResponse.json({ data: { messages: [aiMsg] } });
 }
 
 export async function POST(req: NextRequest) {
@@ -136,35 +129,36 @@ export async function POST(req: NextRequest) {
 
   const trimmed = text.trim();
 
-  await insertChatMessage(user.id, { role: "user", content: trimmed });
+  return consumeAiRequest(req, user.id, "rizq_chat", { mode: "regular" }, async (noResult) => {
+    const history = getRizqFollowUpPeriod(trimmed)
+      ? recentRizqQuestions(await listChatMessages(user.id, 8))
+      : [];
+    const userMessage = await insertChatMessage(user.id, { role: "user", content: trimmed });
 
-  const activePlan = await getActiveSubscriptionPlan(user.id);
-  const scope = resolveTokenScope("regular", activePlan);
-  const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
-  if (!check.allowed) {
-    return tokenQuotaExceededResponse(check);
-  }
+    const action = await parseUserMessage(trimmed, today(), history);
 
-  const action = await parseUserMessage(trimmed, today());
+    const respond = async (message: Promise<typeof userMessage>) =>
+      NextResponse.json({ data: { userMessage, messages: [await message] } });
 
-  switch (action.type) {
-    case "error":
-      return replyAssistant(user.id, "ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง");
+    switch (action.type) {
+      case "error":
+        return respond(replyAssistant(user.id, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
 
-    case "reply":
-      return replyAssistant(user.id, action.reply);
+      case "reply":
+        return respond(replyAssistant(user.id, action.reply));
 
-    case "record":
-      return recordEntry(user.id, action.entry);
+      case "record":
+        return respond(recordEntry(user.id, action.entry));
 
-    case "query": {
-      const context = await getFinancialContext(
-        user.id,
-        action.period,
-        action.metric,
-      );
-      const answer = formatFinancialAnswer(context, action.period);
-      return replyAssistant(user.id, answer);
+      case "query": {
+        const context = await getFinancialContext(
+          user.id,
+          action.period,
+          action.metric,
+        );
+        const answer = formatFinancialAnswer(context, action.period);
+        return respond(replyAssistant(user.id, answer));
+      }
     }
-  }
+  });
 }

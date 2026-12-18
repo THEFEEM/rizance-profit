@@ -18,11 +18,8 @@ import type { ChatCardData } from "@/lib/chat-types";
 import { BOOTH_ENTRY_REASON_MESSAGES } from "@/lib/booth-errors";
 import type { Booth } from "@/types/booth";
 import { today } from "@/lib/date";
-import { checkAndDeductTokens, resolveTokenScope } from "@/lib/token-budget";
-import {
-  getActiveSubscriptionPlan,
-  tokenQuotaExceededResponse,
-} from "@/lib/subscription-user";
+import { consumeAiRequest, type NoAiResult } from "@/lib/consume-ai-request";
+import { getRizqFollowUpPeriod, recentRizqQuestions } from "@/lib/rizq-context";
 import { getCurrentUser } from "@/lib/session";
 
 type RouteContext = { params: Promise<{ boothId: string }> };
@@ -31,19 +28,19 @@ async function replyAssistant(
   userId: string,
   boothId: string,
   content: string,
-): Promise<NextResponse> {
-  const aiMsg = await insertBoothChatMessage(userId, boothId, {
+) {
+  return insertBoothChatMessage(userId, boothId, {
     role: "assistant",
     content,
   });
-  return NextResponse.json({ data: { messages: [aiMsg] } });
 }
 
 async function recordEntry(
   userId: string,
   booth: Booth,
   parsed: ParsedBoothEntry,
-): Promise<NextResponse> {
+  noResult: NoAiResult,
+) {
   const boothId = booth.id;
   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
     return replyAssistant(
@@ -78,7 +75,7 @@ async function recordEntry(
       const message =
         BOOTH_ENTRY_REASON_MESSAGES[created.reason] ??
         "บันทึกไม่ได้ — ลองใหม่อีกครั้ง";
-      return replyAssistant(userId, boothId, message);
+      return replyAssistant(userId, boothId, noResult(message));
     }
 
     const cardData: ChatCardData = {
@@ -92,14 +89,12 @@ async function recordEntry(
       confidence: parsed.confidence,
     };
 
-    const aiMsg = await insertBoothChatMessage(userId, boothId, {
+    return insertBoothChatMessage(userId, boothId, {
       role: "assistant",
       entryId: created.entry.id,
       entryKind: "income",
       cardData,
     });
-
-    return NextResponse.json({ data: { messages: [aiMsg] } });
   }
 
   const category = normalizeBoothExpenseCategory(parsed.category);
@@ -114,7 +109,7 @@ async function recordEntry(
     const message =
       BOOTH_ENTRY_REASON_MESSAGES[created.reason] ??
       "บันทึกไม่ได้ — ลองใหม่อีกครั้ง";
-    return replyAssistant(userId, boothId, message);
+    return replyAssistant(userId, boothId, noResult(message));
   }
 
   const cardData: ChatCardData = {
@@ -128,14 +123,12 @@ async function recordEntry(
     confidence: parsed.confidence,
   };
 
-  const aiMsg = await insertBoothChatMessage(userId, boothId, {
+  return insertBoothChatMessage(userId, boothId, {
     role: "assistant",
     entryId: created.entry.id,
     entryKind: "expense",
     cardData,
   });
-
-  return NextResponse.json({ data: { messages: [aiMsg] } });
 }
 
 export async function POST(req: NextRequest, context: RouteContext) {
@@ -176,21 +169,19 @@ export async function POST(req: NextRequest, context: RouteContext) {
   };
 
   if (typeof imageBase64 === "string" && imageBase64.trim() !== "") {
-    const activePlan = await getActiveSubscriptionPlan(user.id);
-    const scope = resolveTokenScope("booth", activePlan, boothId);
-    const check = await checkAndDeductTokens(user.id, scope, "scan_slip");
-    if (!check.allowed) {
-      return tokenQuotaExceededResponse(check);
+    if (mediaType != null && mediaType !== "image/jpeg" && mediaType !== "image/png") {
+      return NextResponse.json({ error: { message: "Invalid input" } }, { status: 400 });
     }
-
-    return handleBoothChatImage(user.id, boothId, {
-      imageBase64,
-      mediaType,
-      kind,
-      slipType,
-      thumbnail,
-      caption,
-    });
+    return consumeAiRequest(req, user.id, "scan_slip", { mode: "booth", boothId, expenseReceipt: slipType !== "transfer" && kind !== "income" }, (noResult) =>
+      handleBoothChatImage(user.id, boothId, {
+        imageBase64,
+        mediaType,
+        kind,
+        slipType,
+        thumbnail,
+        caption,
+      }, noResult),
+    );
   }
 
   if (typeof text !== "string" || text.trim() === "") {
@@ -199,37 +190,38 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
   const trimmed = text.trim();
 
-  await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
+  return consumeAiRequest(req, user.id, "rizq_chat", { mode: "booth", boothId }, async (noResult) => {
+    const history = getRizqFollowUpPeriod(trimmed)
+      ? recentRizqQuestions(await getBoothChatMessages(user.id, boothId, 8))
+      : [];
+    const userMessage = await insertBoothChatMessage(user.id, boothId, { role: "user", content: trimmed });
 
-  const activePlan = await getActiveSubscriptionPlan(user.id);
-  const scope = resolveTokenScope("booth", activePlan, boothId);
-  const check = await checkAndDeductTokens(user.id, scope, "rizq_chat");
-  if (!check.allowed) {
-    return tokenQuotaExceededResponse(check);
-  }
+    const action = await parseBoothUserMessage(user.id, boothId, trimmed, today(), history);
 
-  const action = await parseBoothUserMessage(user.id, boothId, trimmed, today());
+    const respond = async (message: Promise<typeof userMessage>) =>
+      NextResponse.json({ data: { userMessage, messages: [await message] } });
 
-  switch (action.type) {
-    case "error":
-      return replyAssistant(user.id, boothId, "ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง");
+    switch (action.type) {
+      case "error":
+        return respond(replyAssistant(user.id, boothId, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
 
-    case "reply":
-      return replyAssistant(user.id, boothId, action.reply);
+      case "reply":
+        return respond(replyAssistant(user.id, boothId, action.reply));
 
-    case "record":
-      return recordEntry(user.id, booth, action.entry);
+      case "record":
+        return respond(recordEntry(user.id, booth, action.entry, noResult));
 
-    case "query": {
-      const answer = await formatBoothSummaryAnswer(
-        user.id,
-        boothId,
-        action.period,
-        action.includeSplit,
-      );
-      return replyAssistant(user.id, boothId, answer);
+      case "query": {
+        const answer = await formatBoothSummaryAnswer(
+          user.id,
+          boothId,
+          action.period,
+          action.includeSplit,
+        );
+        return respond(replyAssistant(user.id, boothId, answer));
+      }
     }
-  }
+  });
 }
 
 export async function GET(_req: NextRequest, context: RouteContext) {

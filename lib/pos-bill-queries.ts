@@ -358,6 +358,16 @@ export async function voidPosBill(
       [billId, userId, reason],
     );
 
+    // Keep voided sales out of the active fulfillment queue. Completed orders
+    // retain their fulfillment history and the void remains visible on the bill.
+    await client.query(
+      `UPDATE pos_orders
+       SET status = 'cancelled', cancel_reason = $3, updated_at = now()
+       WHERE bill_id = $1 AND user_id = $2
+         AND status IN ('pending', 'accepted', 'cooking', 'ready')`,
+      [billId, userId, reason],
+    );
+
     await client.query("COMMIT");
 
     return { billId, status: "voided" };

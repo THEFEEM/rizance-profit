@@ -1,31 +1,7 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Noto_Serif_Thai, IBM_Plex_Sans_Thai, IBM_Plex_Mono } from "next/font/google";
 import RegisterSW from "@/components/pwa/RegisterSW";
 import { getAppUrl } from "@/lib/env";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const notoSerifThai = Noto_Serif_Thai({
-  subsets: ["thai", "latin"],
-  weight: ["500", "600", "700"],
-  variable: "--font-serif-th",
-});
-
-const plexSansThai = IBM_Plex_Sans_Thai({
-  subsets: ["thai", "latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-sans-th",
-});
-
-const plexMono = IBM_Plex_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-mono-th",
-});
 
 export const metadata: Metadata = {
   title: "Rizance — ผู้ช่วยบัญชีอัจฉริยะสำหรับร้านค้าและบูธ",
@@ -70,8 +46,6 @@ export const viewport: Viewport = {
   themeColor: "#0e1525",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
 };
 
 export default function RootLayout({
@@ -82,7 +56,7 @@ export default function RootLayout({
   return (
     <html
       lang="th"
-      className={`${geistSans.variable} ${notoSerifThai.variable} ${plexSansThai.variable} ${plexMono.variable} h-full antialiased`}
+      className="h-full antialiased"
     >
       <body className="min-h-full flex flex-col">
         <RegisterSW />

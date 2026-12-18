@@ -60,6 +60,8 @@ export type User = {
 
 // Money fields are decimal STRINGS (e.g. "420.00") to preserve exact decimals.
 export type Income = {
+  shopCategoryId?: string;
+  shopCategoryName?: string;
   id: string;
   amount: string;
   category: IncomeCategory;
@@ -74,6 +76,8 @@ export type Income = {
 export type PayerKind = "member" | "external";
 
 export type Expense = {
+  shopCategoryId?: string;
+  shopCategoryName?: string;
   id: string;
   amount: string;
   category: ExpenseCategory;
@@ -118,6 +122,7 @@ export type PeriodSummary = {
 };
 
 export type CategoryBreakdownItem = {
+  label?: string;
   category: string;
   amount: string;
   count: number;

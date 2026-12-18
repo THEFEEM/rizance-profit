@@ -3,6 +3,7 @@ import { useSecureCookies, sessionCookieDomain } from "@/lib/env";
 
 // Edge-safe (jose only — no bcrypt) so middleware can import it.
 export const SESSION_COOKIE = "rizance_session";
+export const STAFF_WORKSPACE_COOKIE = "rizance_staff_workspace";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 function secretKey(): Uint8Array {

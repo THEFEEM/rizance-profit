@@ -1,6 +1,7 @@
 import "server-only";
 
 import OpenAI from "openai";
+import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
 import { fixThaiYear, periodRange, THAI_BE_DATE_PROMPT, today } from "@/lib/date";
 import { query } from "@/lib/db";
 import { computeProfit } from "@/lib/money";
@@ -56,7 +57,7 @@ export function buildBoothRizqSystemPrompt(todayDate: string, boothName: string)
 function getClient(): OpenAI | null {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  return new OpenAI({ apiKey });
+  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -152,9 +153,8 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedBoothEntry {
   };
 }
 
-function buildPrompt(text: string, todayDate: string): string {
+function buildPrompt(todayDate: string): string {
   return (
-    `ผู้ใช้พิมพ์: "${text}"\n` +
     `วันนี้คือ ${todayDate}\n` +
     "- บันทึกรายการ → record_booth_entry\n" +
     "- ถามสรุป กำไร แบ่งกำไร → get_booth_summary (include_split=true เมื่อถามแบ่งกำไร)\n" +
@@ -244,25 +244,37 @@ export async function parseBoothUserMessage(
   boothId: string,
   text: string,
   todayDate: string,
+  recentQuestions: readonly string[] = [],
 ): Promise<BoothRizqAction> {
   const booth = await getBooth(userId, boothId);
   if (!booth) {
     return { type: "error", reply: "ไม่พบข้อมูลบูธ" };
   }
 
+  const periodFollowUp = getRizqFollowUpPeriod(text);
+  if (periodFollowUp === "unsupported" || periodFollowUp === "last_7" || periodFollowUp === "last_30") {
+    return { type: "reply", reply: RIZQ_UNSUPPORTED_PERIOD };
+  }
+  if (periodFollowUp && recentQuestions.length === 0) {
+    return { type: "reply", reply: RIZQ_CLARIFY_METRIC };
+  }
   const client = getClient();
   if (!client) {
     return { type: "error", reply: "Rizq ยังไม่พร้อม" };
   }
 
   try {
+    const tools = buildTools(todayDate);
     const completion = await client.chat.completions.create({
       model: CHAT_PARSE_MODEL,
-      tools: buildTools(todayDate),
+      tools: periodFollowUp
+        ? tools.filter((tool) => tool.type === "function" && tool.function.name === "get_booth_summary")
+        : tools,
       tool_choice: "auto",
       messages: [
-        { role: "system", content: buildBoothRizqSystemPrompt(todayDate, booth.name) },
-        { role: "user", content: buildPrompt(text, todayDate) },
+        { role: "system", content: `${buildBoothRizqSystemPrompt(todayDate, booth.name)}\n${buildPrompt(todayDate)}\n${RIZQ_HISTORY_PROMPT}` },
+        ...recentQuestions.map((content) => ({ role: "user" as const, content })),
+        { role: "user", content: text },
       ],
     });
 
@@ -275,12 +287,13 @@ export async function parseBoothUserMessage(
         const out = parseToolArgs(call.function.arguments);
 
         if (call.function.name === "get_booth_summary") {
-          const period = typeof out.period === "string" ? out.period : "event";
+          const requestedPeriod = periodFollowUp === "all" ? "event" : periodFollowUp;
+          const period = requestedPeriod ?? (typeof out.period === "string" ? out.period : "event");
           const includeSplit = out.include_split === true;
           return { type: "query", period, includeSplit };
         }
 
-        if (call.function.name === "record_booth_entry") {
+        if (!periodFollowUp && call.function.name === "record_booth_entry") {
           const entry = parseRecordArgs(out);
           if (entry.reply) {
             return { type: "reply", reply: entry.reply };

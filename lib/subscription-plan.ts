@@ -2,7 +2,7 @@ export const PAID_STRIPE_PLANS = ["event_pass", "business", "personal_plus"] as 
 
 export type PaidStripePlan = (typeof PAID_STRIPE_PLANS)[number];
 
-export type SubscriptionPlan = "free" | PaidStripePlan;
+export type SubscriptionPlan = "free" | "business_pro" | PaidStripePlan;
 
 export const PLAN_CONFIG: Record<
   PaidStripePlan,
@@ -41,7 +41,7 @@ export function isPaidStripePlan(value: string): value is PaidStripePlan {
 }
 
 export function isSubscriptionPlan(value: string): value is SubscriptionPlan {
-  return value === "free" || isPaidStripePlan(value);
+  return value === "free" || value === "business_pro" || isPaidStripePlan(value);
 }
 
 export function resolveActivePlan(
@@ -52,7 +52,7 @@ export function resolveActivePlan(
   if (!expiresAt) return plan === "free" ? "free" : "free";
   const end = expiresAt instanceof Date ? expiresAt : new Date(expiresAt);
   if (Number.isNaN(end.getTime()) || end <= now) return "free";
-  if (isPaidStripePlan(plan)) return plan;
+  if (isSubscriptionPlan(plan)) return plan;
   return "free";
 }
 
@@ -72,4 +72,5 @@ export const PLAN_DISPLAY_NAMES: Record<SubscriptionPlan, string> = {
   personal_plus: "Personal Plus",
   event_pass: "Event Pass",
   business: "Business",
+  business_pro: "Business Pro",
 };

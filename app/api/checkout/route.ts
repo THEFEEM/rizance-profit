@@ -113,6 +113,12 @@ export async function POST(req: NextRequest) {
   if (!isPaidStripePlan(plan)) {
     return NextResponse.json({ error: { message: "Invalid plan" } }, { status: 400 });
   }
+  if (plan === "event_pass") {
+    return NextResponse.json(
+      { error: { message: "Event Pass ยังไม่เปิดขายรอบใหม่ คุณใช้เครดิตบัญชีในบูธได้" } },
+      { status: 409 },
+    );
+  }
 
   const { rows } = await query<CheckoutUserRow>(
     `SELECT id, email, stripe_customer_id FROM users WHERE id = $1`,

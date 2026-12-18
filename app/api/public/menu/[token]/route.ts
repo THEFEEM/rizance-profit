@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getShopByMenuToken } from "@/lib/pos-order-queries";
 import { listPosCatalog } from "@/lib/pos-queries";
 import { listPosCombos } from "@/lib/pos-combo-queries";
+import { findTableRound, tableRoundsEnabled } from "@/lib/pos-table-rounds";
 import { pool } from "@/lib/db";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -38,6 +39,10 @@ export async function GET(
     table = rows[0] ?? null;
   }
 
+  let tableRound: { id: string | null } | undefined;
+  if (table && tableRoundsEnabled()) {
+    tableRound = await findTableRound(shop.userId, table.code);
+  }
   const catalog = await listPosCatalog(shop.userId);
   // คอมโบ: ส่งเฉพาะที่ขายได้จริง — ลูกค้าไม่ควรเห็นชุดที่กดแล้ว error
   const combos = (await listPosCombos(shop.userId)).filter((c) => c.sellable);
@@ -48,6 +53,7 @@ export async function GET(
         catalog,
         combos,
         table,
+        tableRound,
         delivery: {
           enabled: shop.deliveryEnabled,
           fee: shop.deliveryFee,

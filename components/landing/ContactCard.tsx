@@ -50,7 +50,7 @@ export function ContactCard() {
             type="button"
             onClick={copyEmail}
             aria-label={copied ? "คัดลอกแล้ว" : "คัดลอกอีเมล"}
-            className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--rz-border)] text-[var(--rz-muted)] transition-colors hover:border-[rgba(74,222,158,0.4)] hover:text-[var(--rz-green)] ${focusRing}`}
+            className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-[var(--rz-border)] text-[var(--rz-muted)] transition-colors hover:border-[rgba(74,222,158,0.4)] hover:text-[var(--rz-green)] ${focusRing}`}
           >
             {copied ? <Check size={16} className="text-[var(--rz-green)]" /> : <Copy size={16} />}
             {copied && (

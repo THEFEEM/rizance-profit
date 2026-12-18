@@ -84,7 +84,7 @@ export async function getBoothChatMessages(
     `SELECT id, role, content, image_thumb, entry_id, entry_kind, card_data, created_at
      FROM booth_chat_messages
      WHERE booth_id = $1 AND user_id = $2
-     ORDER BY created_at DESC
+     ORDER BY created_at DESC, role ASC, id DESC
      LIMIT $3`,
     [boothId, userId, limit],
   );

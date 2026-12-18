@@ -8,6 +8,7 @@ import { PLAN_DISPLAY_NAMES } from "@/lib/subscription-plan";
 import type { SubscriptionPlan } from "@/lib/subscription-plan";
 
 type TokenBudgetSummary = {
+  freeMonthly?: { remaining: number; total: number; resetsAt: string };
   used: number;
   total: number;
   remaining: number;
@@ -57,10 +58,11 @@ export function SubscriptionProfileSection() {
   const plan = status?.plan ?? "free";
   const planLabel = PLAN_DISPLAY_NAMES[plan] ?? plan;
   const credits = status?.tokenBudget?.creditsRemaining;
+  const monthly = status?.tokenBudget?.freeMonthly;
   const statusLabel =
     status == null
       ? "กำลังโหลด..."
-      : status.isExpired
+      : status.isExpired && plan !== "free"
         ? "หมดอายุแล้ว"
         : plan === "free"
           ? "แพ็กเกจฟรี"
@@ -80,7 +82,18 @@ export function SubscriptionProfileSection() {
           <span className="text-rz-muted">สถานะ</span>
           <span className="text-rz-text">{statusLabel}</span>
         </div>
-        {credits && (
+        {status?.isExpired && plan === "free" && (
+          <p className="text-xs text-rz-muted">แพ็กเกจเดิมหมดอายุแล้ว ตอนนี้ใช้แพ็กเกจฟรี</p>
+        )}
+        {monthly ? (
+          <div>
+            <p>เครดิต AI เดือนนี้ {monthly.remaining}/{monthly.total}</p>
+            <p className="text-xs text-rz-muted">
+              เครดิตกองเดียวสำหรับถาม Rizq และสแกน · เติมวันที่{" "}
+              {new Date(monthly.resetsAt).toLocaleDateString("th-TH", { timeZone: "Asia/Bangkok" })}
+            </p>
+          </div>
+        ) : credits && (
           <>
             <div className="flex items-center justify-between gap-3">
               <span className="text-rz-muted">Rizq AI</span>

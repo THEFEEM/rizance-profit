@@ -47,8 +47,8 @@ export function PlanButton({ planKey, isLoggedIn, className, children }: PlanBut
 
   return (
     <>
-      <button type="button" onClick={handleSelectPlan} disabled={loading} className={`${className} disabled:opacity-60`}>
-        {loading ? "กำลังโหลด…" : children}
+      <button type="button" onClick={handleSelectPlan} disabled={loading || planKey === "event_pass"} className={`${className} disabled:opacity-60`}>
+        {planKey === "event_pass" ? "ยังไม่เปิดขาย" : loading ? "กำลังโหลด…" : children}
       </button>
       {error && (
         <p role="alert" className="mt-2 text-center text-[12px] text-[var(--rz-red)]">

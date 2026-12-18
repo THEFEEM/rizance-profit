@@ -99,6 +99,7 @@ export type ClosePosBillInput = {
    * ผูกไม่ได้ = ทั้งบิล rollback
    */
   linkOrderId?: string;
+  queueAfterPayment?: boolean;
   /**
    * เบอร์สมาชิกที่จะให้แต้มจากบิลนี้ (ไม่บังคับ)
    * ⚠️ แต้มไม่ใช่เงิน — ไม่แตะ total_amount / income_entries / journal
@@ -145,6 +146,7 @@ export type PosModifierGroup = {
 };
 
 export type ClosePosBillResult = {
+  orderNo?: string;
   bill: PosBill;
   items: PosBillItem[];
   payments: PosBillPayment[];
