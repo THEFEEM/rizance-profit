@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import RegisterSW from "@/components/pwa/RegisterSW";
 import { getAppUrl } from "@/lib/env";
+import TouchFeedback from "@/components/TouchFeedback";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -59,6 +60,7 @@ export default function RootLayout({
       className="h-full antialiased"
     >
       <body className="min-h-full flex flex-col">
+        <TouchFeedback />
         <RegisterSW />
         {children}
       </body>

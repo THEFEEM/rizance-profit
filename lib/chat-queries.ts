@@ -203,6 +203,16 @@ export async function insertChatMessage(
   return mapRow(rows[0]);
 }
 
+/** Only the recent text, scoped to the signed-in regular shop. */
+export async function recentShopConversation(userId: string) {
+  const { rows } = await query<{ role: "user" | "assistant"; content: string }>(
+    `SELECT role, left(content, 1200) AS content FROM chat_messages
+     WHERE user_id = $1 AND content IS NOT NULL AND role IN ('user', 'assistant')
+     ORDER BY created_at DESC, id DESC LIMIT 8`, [userId],
+  );
+  return rows.reverse();
+}
+
 export async function listChatMessages(
   userId: string,
   limit = 50,

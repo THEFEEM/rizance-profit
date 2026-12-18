@@ -44,6 +44,8 @@
     "test:shop-capital-journal": "npx tsx scripts/test-shop-capital-journal.ts",
     "test:oauth-security": "npx tsx scripts/test-oauth-security.ts",
     "test:account-deletion": "npx tsx scripts/test-account-deletion-foundation.ts",
+    "test:account-deletion-flow": "npx tsx scripts/test-account-deletion-flow.ts",
+    "test:account-deletion-flow-db": "npx tsx scripts/test-account-deletion-flow-db.ts",
     "test:twa-foundation": "npx tsx scripts/test-twa-foundation.ts",
     "test:app-entry": "npx tsx scripts/test-app-entry.ts",
     "test:session-cookie": "npx tsx scripts/test-session-cookie.ts",

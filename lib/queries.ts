@@ -607,7 +607,10 @@ export async function allTimeSummary(userId: string): Promise<AllTimeSummary> {
 export async function monthToDateSummary(userId: string): Promise<AllTimeSummary> {
   const month = currentMonth();
   const { start } = monthRange(month);
-  const end = today();
+  return shopSummaryBetween(userId, start, today());
+}
+
+export async function shopSummaryBetween(userId: string, start: string, end: string): Promise<AllTimeSummary> {
   const { rows } = await query<{
     income: string;
     expense: string;

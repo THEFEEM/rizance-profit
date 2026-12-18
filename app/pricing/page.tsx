@@ -39,7 +39,7 @@ export default async function PublicPricingPage() {
         </div>
       </header>
       <Suspense fallback={<div className="px-4 py-8 text-sm text-rz-muted">กำลังโหลด...</div>}>
-        <SubscriptionPricingContent mode={mode} />
+        <SubscriptionPricingContent mode={mode} isSignedIn={Boolean(user)} />
       </Suspense>
     </div>
   );

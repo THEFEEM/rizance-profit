@@ -103,8 +103,9 @@ async function main(): Promise<void> {
       JOIN pg_class cl ON cl.oid=c.conrelid
       JOIN pg_namespace n ON n.oid=cl.relnamespace
      WHERE c.contype='f' AND c.confrelid='public.users'::regclass AND n.nspname='public'`))[0];
-  check("T1.3 FK→public.users ยัง 92/90/2/0/0 (0099 ไม่เพิ่ม FK)",
-    fk.total === "92" && fk.cascade === "90" && fk.set_null === "2" && fk.no_action === "0" && fk.restrict === "0",
+  // 0099 ไม่เพิ่ม FK · 0100 (AUTH-HOTFIX-1 pos_handoff_tokens) เพิ่ม CASCADE 1 ตัว → 93/91/2/0/0
+  check("T1.3 FK→public.users = 93/91/2/0/0 (0099 ไม่เพิ่ม · 0100 +1 CASCADE)",
+    fk.total === "93" && fk.cascade === "91" && fk.set_null === "2" && fk.no_action === "0" && fk.restrict === "0",
     `${fk.total}/${fk.cascade}/${fk.set_null}/${fk.no_action}/${fk.restrict}`);
 
   // ══ T3 · ไม่มี FK บนตารางคำขอ ═════════════════════════════════════
@@ -292,8 +293,10 @@ async function main(): Promise<void> {
   check("T13 คำขอยังอยู่หลังผู้ใช้ถูกลบ", !!adr);
   check("T14 status = db_deleted และมี db_deleted_at",
     adr.status === "db_deleted" && adr.db_deleted_at !== null, `${adr.status}`);
-  check("T14.1 rows_deleted บันทึกครบ 4 รายการ",
-    !!adr.rows_deleted && Object.keys(adr.rows_deleted).length === 4, JSON.stringify(adr.rows_deleted));
+  // 3 pre-delete + users + archived_payments (A-3.4 · 0101)
+  check("T14.1 rows_deleted บันทึกครบ 5 รายการ (รวม archived_payments)",
+    !!adr.rows_deleted && Object.keys(adr.rows_deleted).length === 5 && "archived_payments" in adr.rows_deleted,
+    JSON.stringify(adr.rows_deleted));
 
   // ══ T20–T23 · manifest ════════════════════════════════════════════
   head("T20-T23 · STORAGE MANIFEST");
@@ -408,25 +411,46 @@ async function main(): Promise<void> {
 
   // ฉีด entry อันตรายเข้า JSONB โดยตรง แล้วพิสูจน์ว่า worker ไม่ยิงลบมัน
   const injectUid = await mkUser("inject");
-  await storageFixture(injectUid, "inj");
+  await comboFixture(injectUid);
+  const injectStorage = await storageFixture(injectUid, "inj");
+  const foreignProduct = `${ctl}/prod-ctl.jpg`;
+  const foreignSlip = `${ctlStorage.token}/1.jpg`;
+  const foreignChat = `chat/${ctlStorage.order}/2.jpg`;
+  await client.query(`UPDATE pos_products SET image_url = $2 WHERE user_id = $1`,
+    [injectUid, publicUrl(MENU_BUCKET, foreignProduct)]);
+  await client.query(`UPDATE pos_orders SET slip_url = $2 WHERE id = $1`,
+    [injectStorage.order, publicUrl(SLIP_BUCKET, foreignSlip)]);
+  await insertRow("pos_order_messages", {
+    order_id: injectStorage.order, sender: "customer", kind: "chat",
+    image_url: publicUrl(SLIP_BUCKET, foreignChat),
+  });
+  const collected = await svc.collectStorageManifest(client, injectUid);
+  check("T24.3 collector rejects URLs referencing another account's product, slip and chat",
+    collected.rejected === 3 && collected.entries.every((entry) =>
+      ![foreignProduct, foreignSlip, foreignChat].includes(entry.key)));
+
   const injReq = await svc.createDeletionRequest(injectUid);
   await svc.executeAccountDeletion({ requestId: injReq.id, authenticatedUserId: injectUid });
   await client.query(
     `UPDATE account_deletion_requests
-        SET storage_manifest = storage_manifest || $2::jsonb
+        SET storage_manifest = storage_manifest || $2::jsonb || jsonb_build_array(
+              (storage_manifest->0) || jsonb_build_object('key', $3::text)
+            )
       WHERE id = $1`,
     [injReq.id, JSON.stringify([
       { bucket: "secrets", key: "../../etc/passwd", kind: "order_slip" },
       { bucket: SLIP_BUCKET, key: "../escape.jpg", kind: "order_slip" },
-    ])]);
+      { bucket: MENU_BUCKET, key: foreignProduct, kind: "pos_product_image" },
+      { bucket: SLIP_BUCKET, key: foreignSlip, kind: "order_slip" },
+    ]), foreignChat]);
 
   const attemptedKeys: string[] = [];
   const mockDelete = async (bucket: string, key: string) => { attemptedKeys.push(`${bucket}/${key}`); };
   const cleanup = await svc.runStorageCleanup(injReq.id, { deleteObject: mockDelete });
   check("T24.4 worker ปฏิเสธ entry ที่ไม่ปลอดภัย ไม่ส่งไปลบ",
-    !attemptedKeys.some((k) => k.includes("..") || k.startsWith("secrets/")),
+    attemptedKeys.length === 1 && attemptedKeys[0] === `${SLIP_BUCKET}/chat/${injectStorage.order}/2.jpg`,
     attemptedKeys.join(" | "));
-  check("T24.5 worker รายงานจำนวนที่ถูกปฏิเสธ", (cleanup?.rejected ?? 0) === 2, `${cleanup?.rejected}`);
+  check("T24.5 worker รายงานจำนวนที่ถูกปฏิเสธ", (cleanup?.rejected ?? 0) === 5, `${cleanup?.rejected}`);
   check("S1 DB deletion commit ได้ก่อน storage cleanup", (cleanup?.attempted ?? 0) > 0);
 
   // storage ล้มบางส่วน → ไม่สร้างผู้ใช้กลับมา · สถานะบันทึกไว้ · retry ได้

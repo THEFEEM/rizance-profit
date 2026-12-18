@@ -1,1 +1,11 @@
-{"regions":["sin1"]}
+{
+  "regions": [
+    "sin1"
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/account-deletion-storage",
+      "schedule": "0 20 * * *"
+    }
+  ]
+}

@@ -13,6 +13,7 @@ type SubscriptionStatus = {
   plan: string;
   expiresAt: string | null;
   isExpired: boolean;
+  checkoutStatus: string | null;
 };
 
 const FREE_FEATURES: Record<AppContextMode, PricingFeature[]> = {
@@ -85,7 +86,7 @@ function freePlanName(mode: AppContextMode): string {
   return "ร้านค้า (ฟรี)";
 }
 
-export function SubscriptionPricingContent({ mode }: { mode: AppContextMode }) {
+export function SubscriptionPricingContent({ mode, isSignedIn }: { mode: AppContextMode; isSignedIn: boolean }) {
   const searchParams = useSearchParams();
   const [status, setStatus] = useState<SubscriptionStatus | null>(null);
   const [loadingPlan, setLoadingPlan] = useState<PaidStripePlan | null>(null);
@@ -94,13 +95,28 @@ export function SubscriptionPricingContent({ mode }: { mode: AppContextMode }) {
   const success = searchParams.get("success") === "true";
   const canceled = searchParams.get("canceled") === "true";
 
+  const checkoutId = searchParams.get("session_id");
   useEffect(() => {
-    void apiFetch<SubscriptionStatus>("/api/subscription").then((res) => {
+    if (!isSignedIn) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
+    async function refresh() {
+      const url = success && checkoutId
+        ? `/api/subscription?session_id=${encodeURIComponent(checkoutId)}`
+        : "/api/subscription";
+      const res = await apiFetch<SubscriptionStatus>(url);
+      if (!active) return;
       if (res.ok) setStatus(res.data);
-    });
-  }, [success]);
+      if (success && checkoutId && (!res.ok || !res.data.checkoutStatus || res.data.checkoutStatus === "pending") && ++attempts < 8) {
+        timer = setTimeout(refresh, 2500);
+      }
+    }
+    void refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, [success, checkoutId, isSignedIn]);
 
-  const activePlan = status?.plan ?? "free";
+  const activePlan = status?.plan;
   const activeExpiresAt = status?.isExpired ? null : status?.expiresAt ?? null;
 
   const paidPlan: PaidStripePlan | null = useMemo(() => {
@@ -113,6 +129,10 @@ export function SubscriptionPricingContent({ mode }: { mode: AppContextMode }) {
   const showPaidCard = paidPlan != null;
 
   async function handleSubscribe(plan: PaidStripePlan) {
+    if (!isSignedIn) {
+      window.location.assign("/login?next=/pricing");
+      return;
+    }
     setLoadingPlan(plan);
     setError(null);
     const res = await apiFetch<{ url: string }>("/api/checkout", {
@@ -121,7 +141,12 @@ export function SubscriptionPricingContent({ mode }: { mode: AppContextMode }) {
     });
     setLoadingPlan(null);
 
-    if (res.ok && res.data.url) {
+    if (!res.ok && res.status === 401) {
+      window.location.assign("/login?next=/pricing");
+      return;
+    }
+
+    if (res.ok && res.data?.url) {
       window.location.href = res.data.url;
       return;
     }
@@ -137,7 +162,7 @@ export function SubscriptionPricingContent({ mode }: { mode: AppContextMode }) {
 
       {success && (
         <p className="mb-4 rounded-[12px] border border-rz-green/30 bg-rz-green/10 px-4 py-3 text-sm text-rz-green">
-          ชำระเงินสำเร็จ — สิทธิ์ของคุณเปิดใช้งานแล้ว
+          {status?.checkoutStatus === "completed" ? "ยืนยันการชำระเงินแล้ว" : status?.checkoutStatus === "failed" ? "ชำระเงินไม่สำเร็จ" : status?.checkoutStatus === "refunded" ? "คืนเงินแล้ว" : "รอยืนยันการชำระเงิน ตรวจสอบแพ็กเกจอีกครั้งได้ที่โปรไฟล์"}
         </p>
       )}
       {canceled && (

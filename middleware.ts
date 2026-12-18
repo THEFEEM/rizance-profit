@@ -4,7 +4,8 @@ import { canonicalRedirectTarget, getPosAppOrigin, isVercel } from "@/lib/env";
 import { safeNextPath } from "@/lib/safe-next";
 
 // /privacy และ /terms ต้องเปิดได้โดยไม่ล็อกอิน — Google Play ตรวจ URL จากภายนอก
-const PUBLIC_PATHS = ["/", "/login", "/register", "/pricing", "/privacy", "/terms"];
+// /delete-account (A-3.4): Google Play กำหนดให้ขอลบบัญชีได้จากเว็บโดยไม่ต้องล็อกอิน/ติดตั้งแอป
+const PUBLIC_PATHS = ["/", "/login", "/register", "/pricing", "/privacy", "/terms", "/delete-account"];
 
 // ANDROID 4.1 — ทางเข้าของแอปที่ติดตั้ง (TWA / PWA) · ไม่มี UI ของตัวเอง
 // ตัดสินที่ edge แล้ว redirect ทันที ผู้ใช้จึงไม่เห็น landing แวบแม้แต่เฟรมเดียว
@@ -123,6 +124,7 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
+  regions: ["sin1"],
   matcher: [
     "/api/pos/:path*",
     "/api/public/:path*",
