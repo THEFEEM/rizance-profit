@@ -1022,7 +1022,17 @@ export async function closePosBill(
       }
     }
 
-    const paidOrder = input.queueAfterPayment && !input.linkOrderId
+    // D1 (0113) — ร้านขายของปิด queue_after_payment → ไม่สร้างออเดอร์เข้าคิวแม้ client เก่าจะส่ง true มา
+    const shopQueues =
+      input.queueAfterPayment && !input.linkOrderId
+        ? (
+            await client.query<{ q: boolean }>(
+              "SELECT COALESCE((SELECT queue_after_payment FROM pos_shop_settings WHERE user_id = $1), true) AS q",
+              [userId],
+            )
+          ).rows[0]?.q !== false
+        : false;
+    const paidOrder = shopQueues
       ? await createPaidOrderInTransaction(client, userId, mappedBill.id)
       : undefined;
     await client.query("COMMIT");

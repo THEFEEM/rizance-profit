@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { posErrorResponse, requireManagerUnlock, requirePosSessionAndPlan } from "@/lib/pos-auth";
-import { getPosShopSettings, upsertPosShopSettings } from "@/lib/pos-settings-queries";
+import { getPosShopSettings, setQueueAfterPayment, upsertPosShopSettings } from "@/lib/pos-settings-queries";
 
 /**
  * PromptPay ID:
@@ -29,6 +29,8 @@ const updateSettingsSchema = z
     defaultPaymentMethod: z.enum(["cash", "promptpay"]).optional(),
     onlineOrderingEnabled: z.boolean().optional(),
     kitchenEnabled: z.boolean().optional(),
+    /** D1 (0113) — false = จ่ายแล้วจบบิล ไม่เข้าคิว */
+    queueAfterPayment: z.boolean().optional(),
     goLive: z.literal(true).optional(),
     deliveryEnabled: z.boolean().optional(),
     deliveryFee: z.number().finite().gte(0).max(9_999.99).optional(),
@@ -93,7 +95,7 @@ export async function GET(req: NextRequest) {
  *   dayCutoffHour                          → เลื่อนหน้าต่างยกเลิกบิล (voidPosBill ใช้ค่านี้)
  * ฟิลด์อื่น (เช่น เปิด/ปิดรับออเดอร์) พนักงานยังกดได้ตามเดิม
  */
-const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour"] as const;
+const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour", "queueAfterPayment"] as const;
 
 export async function PATCH(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
@@ -162,6 +164,8 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  const settings = await upsertPosShopSettings(userId, parsed.data);
+  const { queueAfterPayment, ...rest } = parsed.data;
+  let settings = await upsertPosShopSettings(userId, rest);
+  if (queueAfterPayment !== undefined) settings = await setQueueAfterPayment(userId, queueAfterPayment);
   return NextResponse.json({ data: settings });
 }
