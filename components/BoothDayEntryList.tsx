@@ -29,7 +29,7 @@ export function BoothDayEntryList({
   currency = "THB",
   readOnly = false,
   appearance = "default",
-  emptyHint = "ยังไม่มีรายการในงาน — แตะ +In หรือ −Out เพื่อเริ่ม",
+  emptyHint = "ยังไม่มีรายการในงาน — แตะปุ่ม + ด้านล่างเพื่อจดรายการแรก",
 }: {
   boothId: string;
   incomes: BoothIncome[];

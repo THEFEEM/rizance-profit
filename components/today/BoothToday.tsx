@@ -90,7 +90,7 @@ export async function BoothToday({
           </div>
         ) : (
           <p className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card px-4 py-6 text-center text-[13px] text-rz-hint">
-            ยังไม่มีรายการในงาน — แตะ +In หรือ −Out เพื่อเริ่ม
+            ยังไม่มีรายการในงาน — แตะปุ่ม + ด้านล่างเพื่อจดรายการแรก
           </p>
         )}
       </div>

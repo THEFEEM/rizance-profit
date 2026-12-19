@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 
 export function EntryPageHeader({
   title,
-  backLabel = "← Cancel",
+  backLabel = "← ยกเลิก",
 }: {
   title: string;
   backLabel?: string;

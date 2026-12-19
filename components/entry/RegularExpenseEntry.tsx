@@ -59,7 +59,7 @@ export function RegularExpenseEntry() {
         />
       }
     >
-      <EntryPageHeader title="Add Expense" />
+      <EntryPageHeader title="จดรายจ่าย" />
       <EntryContextBanner target="regular" />
 
       <div className="flex flex-col gap-3 px-4 pb-4">

@@ -151,17 +151,22 @@ export function addMonths(month: string, months: number): string {
   return `${ny}-${String(nm).padStart(2, "0")}`;
 }
 
-/** Human label like "Mon, 8 Jun 2026" for a "YYYY-MM-DD" date. */
+/** F1 · ชื่อวันย่อแบบไทย อา. จ. อ. พ. พฤ. ศ. ส. */
+const THAI_WEEKDAY_ABBR = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."] as const;
+
+const THAI_MONTH_LONG = [
+  "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
+  "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม",
+] as const;
+
+/** ปี ค.ศ. → พ.ศ. (ข้อมูลในระบบเก็บ ค.ศ. เสมอ แปลงเฉพาะตอนแสดง) */
+const toBuddhistYear = (year: number) => year + 543;
+
+/** F1 · "2026-12-19" → "ส. 19 ธ.ค. 2569" (เดิม "Sat, 19 Dec 2026") */
 export function formatDateLabel(date: string): string {
   const [y, m, d] = date.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "UTC",
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(dt);
+  const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return `${THAI_WEEKDAY_ABBR[weekday]} ${d} ${THAI_MONTH_SHORT[m - 1]} ${toBuddhistYear(y)}`;
 }
 
 /** Single-letter Thai weekday (อา จ อ พ พฤ ศ ส) for chart axis labels. */
@@ -173,15 +178,10 @@ export function formatWeekdayShortThai(date: string): string {
   return THAI_WEEKDAY_SHORT[dt.getUTCDay()];
 }
 
-/** Short label like "8 Jun" for a "YYYY-MM-DD" date. */
+/** F1 · "2026-06-08" → "8 มิ.ย." (เดิม "8 Jun") */
 export function formatDayShort(date: string): string {
-  const [y, m, d] = date.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "UTC",
-    day: "numeric",
-    month: "short",
-  }).format(dt);
+  const [, m, d] = date.split("-").map(Number);
+  return `${d} ${THAI_MONTH_SHORT[m - 1]}`;
 }
 
 export const PERIOD_KEYS = ["today", "month", "last_7", "last_14", "last_30"] as const;
@@ -242,15 +242,10 @@ export function formatPeriodRangeLabel(start: string, end: string): string {
   return `${formatDayShort(start)} – ${formatDayShort(end)}`;
 }
 
-/** Human label like "June 2026" for a "YYYY-MM" month. */
+/** F1 · "2026-06" → "มิถุนายน 2569" (เดิม "June 2026") */
 export function formatMonthLabel(month: string): string {
   const [y, m] = month.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, 1));
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "UTC",
-    month: "long",
-    year: "numeric",
-  }).format(dt);
+  return `${THAI_MONTH_LONG[m - 1]} ${toBuddhistYear(y)}`;
 }
 
 const THAI_MONTH_SHORT = [

@@ -65,7 +65,7 @@ export function RegularIncomeEntry() {
         />
       }
     >
-      <EntryPageHeader title="Add Income" />
+      <EntryPageHeader title="จดรายรับ" />
       <EntryContextBanner target="regular" />
 
       <div className="flex flex-col gap-3 px-4 pb-4">

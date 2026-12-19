@@ -121,12 +121,12 @@ export async function RegularToday({ user }: { user: User }) {
               entries={entries}
               currency={user.currency}
               appearance="today"
-              emptyHint="ยังไม่มีรายการวันนี้ — แตะ +In หรือ −Out เพื่อเริ่ม"
+              emptyHint="ยังไม่มีรายการวันนี้ — แตะปุ่ม + ด้านล่างเพื่อจดรายการแรก"
             />
           </div>
         ) : (
           <p className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card px-4 py-6 text-center text-[13px] text-rz-hint">
-            ยังไม่มีรายการวันนี้ — แตะ +In หรือ −Out เพื่อเริ่ม
+            ยังไม่มีรายการวันนี้ — แตะปุ่ม + ด้านล่างเพื่อจดรายการแรก
           </p>
         )}
       </div>
