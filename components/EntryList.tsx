@@ -32,6 +32,8 @@ export type EntryRow = {
   shopCategoryId?: string;
   /** บิล POS ที่ถูกยกเลิก (soft-void) — โชว์ขีดฆ่า ไม่นับยอด ห้ามลบ/แก้ */
   voided?: boolean;
+  /** A3 (T2) — มาจากบิล POS: ไม่มีปุ่มลบ (API ปฏิเสธ 409 pos_entry_locked) ยกเลิกได้ที่ POS เท่านั้น */
+  fromPos?: boolean;
 };
 
 function entryCategoryKey(e: EntryRow): string {
@@ -123,7 +125,15 @@ export function EntryList({
       setPending(null);
       router.refresh();
     } else {
-      setError("Could not delete that entry. Please try again.");
+      // ห้ามกลืน error — โชว์เหตุผลจาก server + code จริง
+      const body = (await res.json().catch(() => null)) as
+        | { error?: { code?: string; message?: string } }
+        | null;
+      setError(
+        body?.error?.message
+          ? `${body.error.message}${body.error.code ? ` (${body.error.code})` : ""}`
+          : `ลบไม่สำเร็จ (HTTP ${res.status})`,
+      );
     }
     setDeleting(null);
   }
@@ -199,8 +209,15 @@ export function EntryList({
                   <span className="shrink-0 rounded-md bg-rz-red/15 px-1.5 py-0.5 text-[10px] font-medium text-rz-red">
                     ยกเลิก
                   </span>
+                ) : e.fromPos ? (
+                  <span
+                    className="shrink-0 rounded-md bg-rz-green/15 px-1.5 py-0.5 text-[10px] font-medium text-rz-green"
+                    title="มาจาก POS — ยกเลิกได้ที่หน้าจอ POS เท่านั้น"
+                  >
+                    POS
+                  </span>
                 ) : null}
-                {!readOnly && !e.voided && (
+                {!readOnly && !e.voided && !e.fromPos && (
                   <button
                     onClick={() => setPending(e)}
                     disabled={deleting === e.id}
@@ -240,7 +257,7 @@ export function EntryList({
                 }`}
               >
                 {title}
-                {e.voided ? " · ยกเลิกบิลแล้ว" : ""}
+                {e.voided ? " · ยกเลิกบิลแล้ว" : e.fromPos ? " · POS" : ""}
               </span>
               <span
                 className={`text-sm font-semibold tabular-nums ${
@@ -253,7 +270,7 @@ export function EntryList({
               >
                 {displayAmount}
               </span>
-              {!readOnly && !e.voided && (
+              {!readOnly && !e.voided && !e.fromPos && (
                 <button
                   onClick={() => setPending(e)}
                   disabled={deleting === e.id}

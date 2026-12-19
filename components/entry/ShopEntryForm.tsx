@@ -40,6 +40,9 @@ function mergeShopEntries(incomes: Income[], expenses: Expense[]): EntryRow[] {
       shopCategoryId: e.shopCategoryId,
       paymentMethod: e.paymentMethod as PaymentMethod | undefined,
       createdAt: e.createdAt,
+      // A3 (T2) — บิลที่ยกเลิกแล้ว / รายการจาก POS ห้ามลบในแอปบัญชี (เดิมหน้านี้ไม่ส่งสองค่านี้ → มีปุ่มลบ)
+      voided: e.voidedAt != null,
+      fromPos: e.fromPos === true,
     })),
     ...expenses.map((e) => ({
       id: e.id,

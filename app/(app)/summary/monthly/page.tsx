@@ -57,6 +57,7 @@ export default async function ShopSummaryPage({
         paymentMethod: i.paymentMethod as PaymentMethod | undefined,
         createdAt: i.createdAt,
         voided: i.voidedAt != null,
+        fromPos: i.fromPos === true,
       })),
       ...expenses.map((e) => ({
         id: e.id,

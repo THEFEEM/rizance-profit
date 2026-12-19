@@ -71,6 +71,8 @@ export type Income = {
   createdAt: string;
   voidedAt: string | null;
   voidReason: string | null;
+  /** A3 (T2) — มาจากบิล POS: แก้/ลบในแอปบัญชีไม่ได้ ต้องยกเลิกบิลที่ POS */
+  fromPos?: boolean;
 };
 
 export type PayerKind = "member" | "external";

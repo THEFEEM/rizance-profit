@@ -48,6 +48,7 @@ export async function RegularToday({ user }: { user: User }) {
       createdAt: i.createdAt,
       // บิล POS ที่ยกเลิก — โชว์ขีดฆ่าพร้อมป้าย ไม่นับยอด (สอดคล้อง summary ที่กรองแล้ว)
       voided: i.voidedAt != null,
+      fromPos: i.fromPos === true,
     })),
     ...expenses.map((e) => ({
       id: e.id,

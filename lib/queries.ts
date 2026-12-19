@@ -77,6 +77,8 @@ type IncomeRow = {
   created_at: Date | string;
   voided_at?: Date | string | null;
   void_reason?: string | null;
+  /** A3 (T2) — รายการนี้ผูกกับบิล POS (pos_bills / pos_bill_payments) */
+  from_pos?: boolean;
 };
 
 function mapIncome(r: IncomeRow): Income {
@@ -92,6 +94,7 @@ function mapIncome(r: IncomeRow): Income {
     createdAt: toIso(r.created_at),
     voidedAt: r.voided_at != null ? toIso(r.voided_at) : null,
     voidReason: r.void_reason ?? null,
+    fromPos: r.from_pos === true,
   };
 }
 
@@ -281,7 +284,9 @@ export async function createIncome(userId: string, input: IncomeInput): Promise<
 export async function listIncomeByDate(userId: string, date: string): Promise<Income[]> {
   const { rows } = await query<IncomeRow>(
     `SELECT entry.id, amount, category, payment_method, note, shop_category_id, custom.name AS shop_category_name, entry_date::text AS entry_date, created_at,
-            voided_at, void_reason
+            voided_at, void_reason,
+            (EXISTS (SELECT 1 FROM pos_bills b WHERE b.income_entry_id = entry.id)
+             OR EXISTS (SELECT 1 FROM pos_bill_payments p WHERE p.income_entry_id = entry.id)) AS from_pos
      FROM income_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
      WHERE entry.user_id = $1 AND entry_date = $2
      ORDER BY created_at DESC`,
@@ -297,7 +302,9 @@ export async function listIncomeInPeriod(
 ): Promise<Income[]> {
   const { rows } = await query<IncomeRow>(
     `SELECT entry.id, amount, category, payment_method, note, shop_category_id, custom.name AS shop_category_name, entry_date::text AS entry_date, created_at,
-            voided_at, void_reason
+            voided_at, void_reason,
+            (EXISTS (SELECT 1 FROM pos_bills b WHERE b.income_entry_id = entry.id)
+             OR EXISTS (SELECT 1 FROM pos_bill_payments p WHERE p.income_entry_id = entry.id)) AS from_pos
      FROM income_entries entry LEFT JOIN shop_categories custom ON custom.id = entry.shop_category_id AND custom.user_id = entry.user_id
      WHERE entry.user_id = $1 AND entry_date >= $2 AND entry_date <= $3
      ORDER BY entry_date DESC, created_at DESC`,
@@ -306,13 +313,42 @@ export async function listIncomeInPeriod(
   return rows.map(mapIncome);
 }
 
+/**
+ * A3 (T2 · demo-1226) — รายรับที่มาจากบิล POS แก้/ลบในแอปบัญชีไม่ได้
+ * ต้องยกเลิกบิลที่ POS (ต้องใช้ PIN ผู้จัดการ) แล้วระบบซิงก์กลับเอง (soft-void · voided_at)
+ * เดิม: ลบได้ตรงๆ → บิล POS ยังอยู่ แต่รายรับหาย · journal บัญชีคู่ไม่ตรง · เลี่ยงด่าน PIN ได้
+ */
+export class PosLinkedEntryError extends Error {
+  constructor() {
+    super("pos_entry_locked");
+    this.name = "PosLinkedEntryError";
+  }
+}
+
+/** ใช้ใน WHERE ของ UPDATE/DELETE income_entries — ไม่แตะแถวที่ผูกกับบิล POS */
+const NOT_POS_LINKED = `NOT EXISTS (SELECT 1 FROM pos_bills b WHERE b.income_entry_id = income_entries.id)
+     AND NOT EXISTS (SELECT 1 FROM pos_bill_payments p WHERE p.income_entry_id = income_entries.id)`;
+
+/** แก้/ลบไม่ได้ → แยกว่า "ไม่พบ" (false) หรือ "ผูกกับ POS" (throw) */
+async function assertNotPosLinked(userId: string, id: string): Promise<void> {
+  const { rows } = await query<{ linked: boolean }>(
+    `SELECT (EXISTS (SELECT 1 FROM pos_bills b WHERE b.income_entry_id = e.id)
+             OR EXISTS (SELECT 1 FROM pos_bill_payments p WHERE p.income_entry_id = e.id)) AS linked
+     FROM income_entries e WHERE e.id = $1 AND e.user_id = $2`,
+    [id, userId],
+  );
+  if (rows[0]?.linked) throw new PosLinkedEntryError();
+}
+
 /** Delete an income row scoped to the owner. Returns true if a row was removed. */
 export async function deleteIncome(userId: string, id: string): Promise<boolean> {
   const { rowCount } = await query(
-    `DELETE FROM income_entries WHERE id = $1 AND user_id = $2`,
+    `DELETE FROM income_entries WHERE id = $1 AND user_id = $2 AND ${NOT_POS_LINKED}`,
     [id, userId],
   );
-  return (rowCount ?? 0) > 0;
+  if ((rowCount ?? 0) > 0) return true;
+  await assertNotPosLinked(userId, id);
+  return false;
 }
 
 export async function updateIncomeCategory(
@@ -322,10 +358,12 @@ export async function updateIncomeCategory(
 ): Promise<boolean> {
   const { rowCount } = await query(
     `UPDATE income_entries SET category = $3
-     WHERE id = $1 AND user_id = $2`,
+     WHERE id = $1 AND user_id = $2 AND ${NOT_POS_LINKED}`,
     [id, userId, category],
   );
-  return (rowCount ?? 0) > 0;
+  if ((rowCount ?? 0) > 0) return true;
+  await assertNotPosLinked(userId, id);
+  return false;
 }
 
 export async function updateIncomePaymentMethod(
@@ -335,10 +373,12 @@ export async function updateIncomePaymentMethod(
 ): Promise<boolean> {
   const { rowCount } = await query(
     `UPDATE income_entries SET payment_method = $3
-     WHERE id = $1 AND user_id = $2`,
+     WHERE id = $1 AND user_id = $2 AND ${NOT_POS_LINKED}`,
     [id, userId, paymentMethod],
   );
-  return (rowCount ?? 0) > 0;
+  if ((rowCount ?? 0) > 0) return true;
+  await assertNotPosLinked(userId, id);
+  return false;
 }
 
 // ---- expense --------------------------------------------------------------
