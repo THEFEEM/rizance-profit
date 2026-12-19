@@ -27,6 +27,9 @@
   --rz-logo-bg: #16352a;
   --rz-logo-border: #1d5b43;
   --rz-placeholder: #5c6679;
+  /* F4 (T5) — แอปเป็นธีมมืด: ให้แถบเลื่อน/ช่องกรอกของเบราว์เซอร์เป็นโทนมืด (เดิมแถบเลื่อนขาวบน Windows) */
+  color-scheme: dark;
+  scrollbar-color: var(--rz-border) transparent;
 }
 
 @theme inline {

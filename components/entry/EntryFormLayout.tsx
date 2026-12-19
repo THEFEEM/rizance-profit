@@ -16,7 +16,8 @@ export function EntryFormLayout({
 }) {
   return (
     <div
-      className={`flex h-[calc(100dvh-57px-61px)] flex-col overflow-hidden ${haptics ? "entry-haptics" : ""} ${className}`}
+      // F4 (T5) — เต็มความสูงของ <main> (layout เป็นที่เลื่อนหลัก) แทนการเดาความสูงเป็นตัวเลข
+      className={`flex h-full flex-col overflow-hidden ${haptics ? "entry-haptics" : ""} ${className}`}
       onPointerDownCapture={haptics ? (event) => {
         const target = event.target;
         if (target instanceof Element && target.closest("button, [role='button'], [role='tab'], [role='radio']")) {

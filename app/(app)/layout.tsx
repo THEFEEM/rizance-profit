@@ -7,6 +7,13 @@ import { today, formatDateLabel } from "@/lib/date";
 import { CONTEXT_COOKIE, entryNavRoutes, resolveTodayContext } from "@/lib/context";
 import { orgDisplayName } from "@/lib/project-ui";
 import { getUserDisplayName } from "@/lib/user-display";
+import { getPublicPosAppUrl, isProduction } from "@/lib/env";
+
+/** F3 (T5) — ลิงก์ POS · prod ไม่มี env → โดเมนจริง (ไม่ปล่อยลิงก์ localhost) */
+function posHomeUrl(): string {
+  const url = getPublicPosAppUrl();
+  return isProduction() && url.includes("localhost") ? "https://pos.rizance.app" : url;
+}
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await getCurrentUser();
@@ -17,7 +24,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const navRoutes = entryNavRoutes(resolved);
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col bg-rz-bg">
+    // F4 (T5) — ทั้งแอปมีที่เลื่อนชั้นเดียวคือ <main> (หัว + แถบล่างอยู่กับที่)
+    // เดิมหน้าจดรายการ/แชทเดาความสูงหัว/แถบล่างเป็นตัวเลข (57+61px) ไม่ตรงของจริง (โดยเฉพาะ iPhone safe-area)
+    // → ทั้ง window และกรอบในเลื่อนได้ = กรอบเลื่อนซ้อน
+    <div className="mx-auto flex h-dvh w-full max-w-md flex-col overflow-hidden bg-rz-bg">
       <TodayHeader
         displayName={
           resolved.mode === "project"
@@ -29,9 +39,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         avatarUrl={user.avatarUrl}
         dateLabel={formatDateLabel(today())}
         mode={resolved.mode}
+        posUrl={resolved.mode === "regular" ? posHomeUrl() : undefined}
       />
 
-      <main className="flex-1">{children}</main>
+      <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</main>
 
       <BottomNav
         mode={resolved.mode}

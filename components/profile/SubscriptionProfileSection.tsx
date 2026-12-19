@@ -31,6 +31,8 @@ export function SubscriptionProfileSection() {
   const [status, setStatus] = useState<SubscriptionStatus | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelMessage, setCancelMessage] = useState<string | null>(null);
+  /** E1 (T5) — ยกเลิกแพ็กเกจต้องกดยืนยันอีกชั้น */
+  const [confirmCancel, setConfirmCancel] = useState(false);
 
   useEffect(() => {
     void apiFetch<SubscriptionStatus>("/api/subscription").then((res) => {
@@ -45,6 +47,7 @@ export function SubscriptionProfileSection() {
       method: "POST",
     });
     setCancelBusy(false);
+    setConfirmCancel(false);
 
     if (res.ok) {
       setCancelMessage("ตั้งค่ายกเลิกแล้ว — ใช้งานได้จนสิ้นรอบบิล");
@@ -125,17 +128,47 @@ export function SubscriptionProfileSection() {
           >
             เปลี่ยนแพ็กเกจ
           </Link>
-          {(plan === "business" || plan === "personal_plus") && !status?.isExpired && (
+        </div>
+
+        {(plan === "business" || plan === "personal_plus") && !status?.isExpired && (
+          confirmCancel ? (
+            <div className="rounded-xl border-[0.5px] border-rz-red/40 bg-rz-elevated p-3 text-xs" role="alertdialog" aria-label="ยืนยันยกเลิกแพ็กเกจ">
+              <p className="text-rz-text">
+                ยกเลิกแพ็กเกจ {planLabel}? ใช้ต่อได้จนสิ้นรอบบิล
+                {status?.expiresAt
+                  ? ` (${new Date(status.expiresAt).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "numeric" })})`
+                  : ""}{" "}
+                แล้วกลับเป็นแพ็กเกจฟรี ข้อมูลไม่หาย
+              </p>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmCancel(false)}
+                  disabled={cancelBusy}
+                  className="tap-target rounded-full bg-rz-green px-3 py-1.5 font-medium text-rz-bg disabled:opacity-50"
+                >
+                  ไม่ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  disabled={cancelBusy}
+                  className="tap-target rounded-full border-[0.5px] border-rz-red/50 px-3 py-1.5 text-rz-red disabled:opacity-50"
+                >
+                  {cancelBusy ? "กำลังยกเลิก..." : "ยืนยันยกเลิก"}
+                </button>
+              </div>
+            </div>
+          ) : (
             <button
               type="button"
-              onClick={handleCancel}
-              disabled={cancelBusy}
-              className="tap-target rounded-full border border-rz-border px-4 py-2 text-sm text-rz-muted disabled:opacity-50"
+              onClick={() => setConfirmCancel(true)}
+              className="tap-target text-xs text-rz-hint underline"
             >
-              {cancelBusy ? "กำลังยกเลิก..." : "ยกเลิก"}
+              ยกเลิกแพ็กเกจ
             </button>
-          )}
-        </div>
+          )
+        )}
 
         {cancelMessage && (
           <p className="text-xs text-rz-muted" role="status">

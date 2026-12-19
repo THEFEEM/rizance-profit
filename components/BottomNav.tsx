@@ -148,7 +148,7 @@ export function BottomNav({
 
   return (
     <>
-      <nav className="sticky bottom-0 z-10 border-t-[0.5px] border-rz-border bg-rz-nav">
+      <nav className="sticky bottom-0 z-10 shrink-0 border-t-[0.5px] border-rz-border bg-rz-nav">
         <div className="mx-auto flex max-w-md items-end justify-around px-1 pb-[env(safe-area-inset-bottom)] pt-1">
           {navItems.map((item) => {
             if (item.kind === "action") {

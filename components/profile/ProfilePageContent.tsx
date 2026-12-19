@@ -185,15 +185,6 @@ export function ProfilePageContent({
               <dt className="text-rz-muted">อีเมล</dt>
               <dd className="truncate text-rz-text">{user.email}</dd>
             </div>
-            <div className="px-4 py-3">
-              <button
-                type="button"
-                onClick={() => setShowClearModal(true)}
-                className="tap-target text-sm font-medium text-[#F87171]"
-              >
-                รีเซ็ตข้อมูลทั้งหมด
-              </button>
-            </div>
             {providerBadge && (
               <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <dt className="text-rz-muted">การเข้าสู่ระบบ</dt>
@@ -304,6 +295,25 @@ export function ProfilePageContent({
           {!logoutBusy && <LogOut className="h-4 w-4" strokeWidth={2} aria-hidden />}
           {logoutBusy ? "กำลังออก…" : "ออกจากระบบ"}
         </button>
+
+        {/* E1 (T5) — ของที่ย้อนกลับไม่ได้อยู่ท้ายสุด แยกจากเมนูปกติ (เดิมอยู่ใต้ "อีเมล" กดพลาดง่าย) */}
+        <section className="rounded-[14px] border-[0.5px] border-rz-red/40 bg-rz-card" aria-labelledby="danger-zone-title">
+          <h2 id="danger-zone-title" className="border-b-[0.5px] border-rz-red/30 px-4 py-3 text-sm font-medium text-rz-red">
+            โซนอันตราย
+          </h2>
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <p className="text-xs text-rz-muted">
+              ลบข้อมูลทั้งหมดของโหมดที่ใช้อยู่ ย้อนกลับไม่ได้ · ต้องพิมพ์ &quot;ยืนยัน&quot; ก่อน
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowClearModal(true)}
+              className="tap-target shrink-0 rounded-full border-[0.5px] border-rz-red/50 px-3 py-1.5 text-xs font-medium text-rz-red active:bg-rz-elevated"
+            >
+              รีเซ็ตข้อมูล
+            </button>
+          </div>
+        </section>
 
         <ClearDataModal
           open={showClearModal}
