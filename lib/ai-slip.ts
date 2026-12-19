@@ -1,6 +1,7 @@
 import "server-only";
 
 import OpenAI from "openai";
+import { AiUnavailableError, reportAiError } from "@/lib/ai-error";
 import sharp from "sharp";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
 import {
@@ -33,7 +34,8 @@ function emptySlipScanResult(): SlipScanResult {
 function getClient(): OpenAI | null {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
+  // C3 · อ่านรูปละเอียดใช้เวลานาน เดิม 12 วินาทีและไม่ retry → timeout แล้วถูกนับเป็น "อ่านสลิปไม่ชัด"
+  return new OpenAI({ apiKey, timeout: 25_000, maxRetries: 1 });
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -121,8 +123,9 @@ export async function scanSlip(
   slipType: "transfer" | "receipt",
   caption?: string,
 ): Promise<SlipScanResult> {
+  if (!(await hasScanImageContent(imageBase64))) return emptySlipScanResult();
   const client = getClient();
-  if (!client || !(await hasScanImageContent(imageBase64))) return emptySlipScanResult();
+  if (!client) throw reportAiError("slip.scan", new AiUnavailableError("config", "OPENAI_API_KEY missing"));
 
   const categories = kind === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
   const categoryList = categories.map((c) => `${c.key} (${c.label})`).join(", ");
@@ -210,8 +213,9 @@ export async function scanSlip(
       merchantName: typeof out.merchant_name === "string" ? out.merchant_name : null,
       confidence,
     };
-  } catch {
-    return emptySlipScanResult();
+  } catch (error) {
+    // C3 · error ของระบบ AI ไม่ใช่ "ภาพไม่ชัด" — โยนต่อให้ consumeAiRequest ตอบเหตุผล + rollback เครดิต
+    throw reportAiError("slip.scan", error);
   }
 }
 
@@ -318,8 +322,9 @@ export async function scanReceipt(
   kind: "income" | "expense",
   caption?: string,
 ): Promise<ReceiptScanResult> {
+  if (!(await hasScanImageContent(imageBase64))) return emptyReceiptScanResult();
   const client = getClient();
-  if (!client || !(await hasScanImageContent(imageBase64))) return emptyReceiptScanResult();
+  if (!client) throw reportAiError("receipt.scan", new AiUnavailableError("config", "OPENAI_API_KEY missing"));
 
   const systemPrompt = `คุณคือผู้ช่วยอ่านใบเสร็จสำหรับร้านค้าไทย
 ${THAI_BE_DATE_PROMPT}
@@ -434,7 +439,7 @@ ${THAI_BE_DATE_PROMPT}
       items,
       confidence,
     };
-  } catch {
-    return emptyReceiptScanResult();
+  } catch (error) {
+    throw reportAiError("receipt.scan", error);
   }
 }

@@ -21,6 +21,17 @@ import {
 import { personalExpenseLabel } from "@/lib/personal-categories";
 import { downscaleImage, generateThumbnail } from "@/lib/image-utils";
 
+type ChatPostFailure = { ok: false; status: number; message: string; code?: string; retryable?: boolean };
+
+/**
+ * C3 · ลองใหม่ได้อย่างปลอดภัยเฉพาะเมื่อ server ยืนยันว่า rollback แล้ว (ไม่มีรายการ ไม่เสียเครดิต)
+ * status 0 (เน็ตหลุด) ไม่นับ: server อาจจดไปแล้ว ส่งใหม่ด้วย key ใหม่จะได้รายการซ้ำ
+ */
+function canRetry(res: ChatPostFailure): boolean {
+  if (res.code === "ai_unavailable") return res.retryable === true;
+  return res.code === "ai_processing_failed";
+}
+
 type ChatPostResponse = {
   userMessage?: ChatMessageRow;
   messages: ChatMessageRow[];
@@ -95,6 +106,7 @@ export function ChatView({
   const [messages, setMessages] = useState(initialMessages);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; retry: (() => void) | null } | null>(null);
   const [quotaPrompt, setQuotaPrompt] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -141,6 +153,7 @@ export function ChatView({
     setMessages((prev) => [...prev, tempUser, makeLoadingMessage("กำลังวิเคราะห์...")]);
     setSending(true);
     setError(null);
+    setFailure(null);
     setQuotaPrompt(null);
 
     const res = await postAiRequest(apiBase, { text });
@@ -159,9 +172,16 @@ export function ChatView({
       router.refresh();
     } else if (!res.ok && handleQuotaExceeded(res)) {
       // quota prompt shown
+    } else if (!res.ok) {
+      setMessages((prev) => withoutTempMessages(prev));
+      const message = res.status === 0
+        ? "ส่งไม่สำเร็จเพราะการเชื่อมต่อหลุด ตรวจในแชทก่อนว่าจดไปแล้วหรือยัง แล้วค่อยส่งใหม่ครับ"
+        : res.message;
+      setFailure({ message, retry: canRetry(res) ? () => void handleSend(text) : null });
+      if (res.status === 0) router.refresh();
     } else {
       setMessages((prev) => withoutTempMessages(prev));
-      setError(res.ok ? "ส่งข้อความไม่สำเร็จ" : res.message);
+      setError("ส่งข้อความไม่สำเร็จ");
     }
 
     setSending(false);
@@ -186,12 +206,20 @@ export function ChatView({
     ]);
     setSending(true);
     setError(null);
+    setFailure(null);
     setQuotaPrompt(null);
   }
 
   async function handleScan({ file, mediaType, caption }: ChatScanPayload) {
-    const imageBase64 = await downscaleImage(file, mediaType);
-    const thumbnail = await generateThumbnail(file, mediaType);
+    let imageBase64: string;
+    let thumbnail: string;
+    try {
+      imageBase64 = await downscaleImage(file, mediaType);
+      thumbnail = await generateThumbnail(file, mediaType);
+    } catch (imageError) {
+      console.error("chat image prepare failed", imageError);
+      throw new Error("เปิดรูปนี้ไม่ได้ ลองถ่ายหรือเลือกรูปใหม่ครับ");
+    }
 
     const scanUrl = isPersonal || isBooth ? apiBase : `${apiBase}/scan`;
     const res = await postAiRequest(scanUrl, {
@@ -214,8 +242,22 @@ export function ChatView({
       // quota prompt shown
     } else {
       setMessages((prev) => withoutTempMessages(prev));
-      setError(res.ok ? "สแกนสลิปไม่สำเร็จ" : res.message);
-      throw new Error("scan_failed");
+      const message = res.ok ? "สแกนสลิปไม่สำเร็จ" : res.message;
+      const payload = { file, mediaType, caption };
+      setFailure({
+        message,
+        retry:
+          !res.ok && canRetry(res)
+            ? () => {
+                handleScanStart(caption);
+                handleScan(payload).catch(() => {
+                  setMessages((prev) => withoutTempMessages(prev));
+                  setSending(false);
+                });
+              }
+            : null,
+      });
+      throw new Error(message);
     }
 
     setSending(false);
@@ -490,7 +532,8 @@ export function ChatView({
           onScanStart={handleScanStart}
           onScanError={(message) => {
             setMessages((prev) => withoutTempMessages(prev));
-            setError(message);
+            // handleScan ตั้งเหตุผลจริง + ปุ่มลองใหม่ไว้แล้ว อย่าเขียนทับด้วยข้อความกลาง
+            setFailure((prev) => prev ?? { message, retry: null });
             setSending(false);
           }}
           sending={sending}
@@ -550,6 +593,25 @@ export function ChatView({
             {isBooth && (
               <button type="button" className="tap-target text-rz-green underline" onClick={() => router.push("/entry")}>
                 บันทึกเอง
+              </button>
+            )}
+          </div>
+        )}
+        {failure && (
+          <div className="rounded-xl border border-rz-red/40 bg-rz-card p-3 text-sm" role="alert">
+            <p className="text-rz-red">{failure.message}</p>
+            {failure.retry && (
+              <button
+                type="button"
+                className="tap-target mt-2 rounded-lg bg-rz-green px-4 py-2 text-sm font-medium text-rz-bg disabled:opacity-60"
+                disabled={sending}
+                onClick={() => {
+                  const retry = failure.retry;
+                  setFailure(null);
+                  retry?.();
+                }}
+              >
+                ลองใหม่
               </button>
             )}
           </div>

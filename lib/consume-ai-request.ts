@@ -3,6 +3,7 @@ import { pool, runAiRequestQueries } from "@/lib/db";
 import { NextResponse } from "next/server";
 import { deductTokensInTransaction, DuplicateAiRequest, type AppContextMode, type TokenAction } from "@/lib/token-budget";
 import { tokenQuotaExceededResponse } from "@/lib/subscription-user";
+import { AiUnavailableError, aiUnavailableResponse } from "@/lib/ai-error";
 
 export type NoAiResult = (message: string) => string;
 
@@ -37,8 +38,11 @@ export async function consumeAiRequest(
     let response: NextResponse;
     try {
       response = await runAiRequestQueries(client, () => work(noResult));
-    } catch {
+    } catch (workError) {
       await client.query("ROLLBACK");
+      // C3 · บอกเหตุผลจริง (หมดเวลา / AI ไม่ว่าง / โควตา) แทนข้อความกลางๆ
+      if (workError instanceof AiUnavailableError) return aiUnavailableResponse(workError);
+      console.error(`[ai-request] ${action} failed`, workError);
       return NextResponse.json({
         error: { code: "ai_processing_failed", message: "ประมวลผลไม่สำเร็จ คำขอนี้ไม่เสียเครดิต ลองใหม่ได้เลย" },
       }, { status: 500 });

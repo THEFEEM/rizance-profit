@@ -6,6 +6,8 @@ export type ApiResult<T> =
       status: number;
       message: string;
       code?: string;
+      /** C3 · server บอกว่ากดลองใหม่แล้วมีโอกาสสำเร็จ (ai_unavailable) */
+      retryable?: boolean;
       limit?: number;
       used?: number;
       fields?: Record<string, string[] | undefined>;
@@ -37,6 +39,7 @@ export async function apiFetch<T>(input: string, init?: RequestInit): Promise<Ap
     error?: {
       message?: string;
       code?: string;
+      retryable?: boolean;
       limit?: number;
       used?: number;
       fields?: Record<string, string[] | undefined>;
@@ -47,6 +50,7 @@ export async function apiFetch<T>(input: string, init?: RequestInit): Promise<Ap
     status: res.status,
     message: err?.message ?? "Something went wrong. Please try again.",
     code: err?.code,
+    retryable: err?.retryable,
     limit: err?.limit,
     used: err?.used,
     fields: err?.fields,

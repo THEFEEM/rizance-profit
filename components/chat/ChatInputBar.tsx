@@ -68,8 +68,8 @@ export function ChatInputBar({
         });
         setText("");
         clearPendingImage();
-      } catch {
-        onScanError("อ่านรูปไม่สำเร็จ ลองใหม่อีกครั้ง");
+      } catch (error) {
+        onScanError(error instanceof Error && error.message ? error.message : "อ่านรูปไม่สำเร็จ ลองใหม่อีกครั้ง");
       } finally {
         setProcessingImage(false);
       }
