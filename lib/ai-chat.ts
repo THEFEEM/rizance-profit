@@ -309,6 +309,11 @@ export const RIZQ_SPLIT_PROMPT =
   "- 'ซื้อน้ำแข็ง 40 ไข่ 120' → 2 ครั้ง (expense 40, expense 120) split_total=null\n" +
   "- ห้ามแก้ตัวเลขให้บวกกันลงตัวเอง ใส่ตามที่ผู้ใช้พิมพ์\n";
 
+/** C4 · ห้ามเดาวิธีจ่าย — ไม่บอก = null แล้วระบบถามกลับด้วยปุ่ม */
+export const RIZQ_PAYMENT_PROMPT =
+  "payment_method: ใส่เฉพาะเมื่อผู้ใช้บอก ('เงินสด', 'สด', 'cash' → cash · 'โอน', 'พร้อมเพย์', 'สแกน', 'QR', 'ผ่านแอปธนาคาร' → transfer) " +
+  "ถ้าไม่ได้บอกให้ใส่ null ห้ามเดาเป็นเงินสด — ระบบจะถามผู้ใช้เอง\n";
+
 /** C5 · ตัวอย่างหมวดที่เคยจดผิด */
 export const RIZQ_CATEGORY_EXAMPLES =
   "ตัวอย่างหมวด:\n" +
@@ -331,6 +336,7 @@ function buildPrompt(todayDate: string): string {
     "สำหรับ record_entry: หมวดหมู่เลือก key จาก list เท่านั้น\n" +
     "สำหรับ record_entry: ถ้าผู้ใช้ระบุหมวดหมู่มาด้วย เช่น 'ค่าไฟ 850 สาธารณูปโภค' หรือ 'กาแฟ 100 วัตถุดิบ' ให้ใช้หมวดที่ผู้ใช้ระบุ (map เป็น key ที่ตรง)\n" +
     RIZQ_SPLIT_PROMPT +
+    RIZQ_PAYMENT_PROMPT +
     RIZQ_CATEGORY_EXAMPLES +
     RIZQ_TONE_PROMPT +
     THAI_BE_DATE_PROMPT

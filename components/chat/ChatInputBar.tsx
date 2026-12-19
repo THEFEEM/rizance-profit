@@ -23,12 +23,15 @@ export function ChatInputBar({
   onScanStart,
   onScanError,
   sending = false,
+  prefill,
 }: {
   onSend: (text: string) => void;
   onScan: (payload: ChatScanPayload) => void | Promise<void>;
   onScanStart: (caption?: string) => void;
   onScanError: (message: string) => void;
   sending?: boolean;
+  /** C4 (T5) — เติมข้อความให้พิมพ์ต่อ (เช่นกด "แยก") · nonce ใหม่ = เติมใหม่ */
+  prefill?: { text: string; nonce: number } | null;
 }) {
   const [text, setText] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -36,6 +39,17 @@ export function ChatInputBar({
   const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!prefill) return;
+    setText(prefill.text);
+    const el = textRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(prefill.text.length, prefill.text.length);
+    }
+  }, [prefill]);
 
   const busy = sending || processingImage;
 
@@ -139,6 +153,7 @@ export function ChatInputBar({
             <Plus size={20} aria-hidden />
           </button>
           <input
+            ref={textRef}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {

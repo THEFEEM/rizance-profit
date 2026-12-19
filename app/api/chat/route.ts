@@ -6,6 +6,8 @@ import {
   listChatMessages,
   type ChatCardData,
 } from "@/lib/chat-queries";
+import type { ChatPaymentChoiceCardData } from "@/lib/chat-types";
+import { formatMoney } from "@/lib/money";
 import {
   normalizeExpenseCategory,
   normalizeIncomeCategory,
@@ -34,9 +36,42 @@ async function replyAssistant(
   });
 }
 
+/** C4 (T5) — ไม่รู้ว่าเงินสดหรือโอน → ยังไม่จด ถามกลับด้วยปุ่ม (เดิมลงเป็นเงินสดให้เอง) */
+async function askPaymentMethod(userId: string, parsed: ParsedEntry & { kind: "income" | "expense"; amount: number }, sourceText: string) {
+  const entryDate = parsed.entryDate ?? today();
+  const category =
+    parsed.kind === "income"
+      ? normalizeIncomeCategory(parsed.category, "other_income")
+      : normalizeExpenseCategory(parsed.category, "expense_misc");
+  const amount = parsed.amount.toFixed(2);
+  const what = parsed.note?.trim() || categoryLabelOf(parsed.kind, category);
+  const amountText = formatMoney(amount);
+  const question =
+    parsed.kind === "income"
+      ? `รับ ${what} ${amountText} เป็นเงินสดหรือเงินโอนครับ?`
+      : `จ่าย ${what} ${amountText} ด้วยเงินสดหรือเงินโอนครับ?`;
+  const cardData: ChatPaymentChoiceCardData = {
+    cardType: "payment_choice",
+    status: "pending",
+    question,
+    pending: {
+      kind: parsed.kind,
+      amount,
+      category,
+      categoryLabel: categoryLabelOf(parsed.kind, category),
+      note: parsed.note,
+      entryDate,
+      confidence: parsed.confidence,
+    },
+    sourceText,
+  };
+  return insertChatMessage(userId, { role: "assistant", content: question, cardData });
+}
+
 async function recordEntry(
   userId: string,
   parsed: ParsedEntry,
+  sourceText: string,
 ) {
   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
     return replyAssistant(
@@ -52,7 +87,11 @@ async function recordEntry(
     );
   }
 
-  const paymentMethod: PaymentMethod = parsed.paymentMethod ?? "cash";
+  if (parsed.paymentMethod == null) {
+    return askPaymentMethod(userId, { ...parsed, kind: parsed.kind, amount: parsed.amount }, sourceText);
+  }
+
+  const paymentMethod: PaymentMethod = parsed.paymentMethod;
   const entryDate = parsed.entryDate ?? today();
 
   if (parsed.kind === "income") {
@@ -153,12 +192,12 @@ export async function POST(req: NextRequest) {
         return respond(replyAssistant(user.id, action.reply));
 
       case "record":
-        return respond(recordEntry(user.id, action.entry));
+        return respond(recordEntry(user.id, action.entry, trimmed));
 
       case "records": {
         // C2 · ทุกรายการอยู่ใน transaction เดียวของ consumeAiRequest: จดครบหรือไม่จดเลย
         const messages = [];
-        for (const entry of action.entries) messages.push(await recordEntry(user.id, entry));
+        for (const entry of action.entries) messages.push(await recordEntry(user.id, entry, trimmed));
         return NextResponse.json({ data: { userMessage, messages } });
       }
 

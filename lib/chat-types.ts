@@ -39,7 +39,28 @@ export type ChatReceiptCardData = {
   confidence: "low" | "medium" | "high";
 };
 
-export type ChatCardPayload = ChatCardData | ChatReceiptCardData;
+/**
+ * C4 (T5) — Rizq ถามกลับว่าเงินสดหรือโอน ก่อนจด (ยังไม่มีรายการเงินจนกว่าจะกดปุ่ม)
+ * pending = ข้อมูลที่ AI อ่านได้ เก็บฝั่ง server · กดปุ่มแล้วการ์ดนี้กลายเป็นการ์ดรายการปกติ (ChatCardData)
+ */
+export type ChatPaymentChoiceCardData = {
+  cardType: "payment_choice";
+  status: "pending" | "cancelled";
+  question: string;
+  pending: {
+    kind: "income" | "expense";
+    amount: string;
+    category: string;
+    categoryLabel: string;
+    note: string | null;
+    entryDate: string;
+    confidence: "low" | "medium" | "high";
+  };
+  /** ข้อความเดิมของผู้ใช้ — ใช้เติมช่องพิมพ์เมื่อกด "แยก" */
+  sourceText: string | null;
+};
+
+export type ChatCardPayload = ChatCardData | ChatReceiptCardData | ChatPaymentChoiceCardData;
 
 export type ChatMessageRow = {
   id: string;
@@ -77,6 +98,12 @@ export const CATEGORY_LABELS: Record<string, string> = {
   rent: "ค่าเช่า",
   transport: "ขนส่ง",
 };
+
+export function isPaymentChoiceCard(
+  card: ChatCardPayload | null,
+): card is ChatPaymentChoiceCardData {
+  return card != null && "cardType" in card && card.cardType === "payment_choice";
+}
 
 export function isReceiptSplitCard(
   card: ChatCardPayload | null,

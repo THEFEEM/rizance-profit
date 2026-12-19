@@ -1,4 +1,5 @@
-import { isReceiptSplitCard, type ChatCardData, type ChatMessageRow, type ReceiptItemChanges } from "@/lib/chat-types";
+import { isPaymentChoiceCard, isReceiptSplitCard, type ChatCardData, type ChatMessageRow, type ReceiptItemChanges } from "@/lib/chat-types";
+import { ChatPaymentChoiceCard } from "@/components/chat/ChatPaymentChoiceCard";
 import { ChatEntryCard } from "@/components/chat/ChatEntryCard";
 import { ChatReceiptCard } from "@/components/chat/ChatReceiptCard";
 
@@ -13,6 +14,7 @@ export function ChatMessage({
   onPaymentMethodChange,
   onKindChange,
   onReceiptMetaChange,
+  onChoosePayment,
   variant = "shop",
 }: {
   message: ChatMessageRow;
@@ -35,6 +37,8 @@ export function ChatMessage({
     messageId: string,
     meta: { paymentMethod: "cash" | "transfer" },
   ) => Promise<void>;
+  /** C4 (T5) — ปุ่มเงินสด/โอน/แยก บนการ์ดถามกลับ */
+  onChoosePayment?: (messageId: string, method: "cash" | "transfer" | "split") => Promise<void>;
   variant?: "shop" | "personal" | "booth";
 }) {
   if (message.role === "user") {
@@ -72,7 +76,15 @@ export function ChatMessage({
           </div>
         </div>
       ) : message.cardData ? (
-        isReceiptSplitCard(message.cardData) ? (
+        isPaymentChoiceCard(message.cardData) ? (
+          onChoosePayment ? (
+            <ChatPaymentChoiceCard messageId={message.id} card={message.cardData} onChoose={onChoosePayment} />
+          ) : (
+            <div className="max-w-[80%] rounded-2xl rounded-bl-md border-[0.5px] border-rz-border bg-rz-card px-4 py-2.5 text-sm text-rz-text">
+              {message.cardData.question}
+            </div>
+          )
+        ) : isReceiptSplitCard(message.cardData) ? (
           <ChatReceiptCard
             messageId={message.id}
             card={message.cardData}

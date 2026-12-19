@@ -4,6 +4,7 @@ import {
   type ChatCardData,
   type ChatCardPayload,
   type ChatMessageRow,
+  type ChatPaymentChoiceCardData,
   type ChatReceiptCardData,
   type ReceiptLineItem,
 } from "@/lib/chat-types";
@@ -18,6 +19,7 @@ import {
 
 export {
   CATEGORY_LABELS,
+  isPaymentChoiceCard,
   isReceiptSplitCard,
   RECEIPT_ITEM_CATEGORY_KEYS,
   type ChatCardData,
@@ -34,6 +36,9 @@ export function parseCardPayload(raw: unknown): ChatCardPayload | null {
 
   if (data.cardType === "receipt_split") {
     return data as ChatReceiptCardData;
+  }
+  if (data.cardType === "payment_choice") {
+    return data as ChatPaymentChoiceCardData;
   }
 
   return data as ChatCardData;
@@ -151,6 +156,9 @@ function mapCardData(raw: unknown): ChatCardPayload | null {
 
   if (record.cardType === "receipt_split") {
     return record as ChatReceiptCardData;
+  }
+  if (record.cardType === "payment_choice") {
+    return record as ChatPaymentChoiceCardData;
   }
 
   return parseCardData(obj);

@@ -14,6 +14,7 @@ import { UpgradePrompt } from "@/components/chat/UpgradePrompt";
 import { apiFetch } from "@/lib/api-client";
 import {
   CATEGORY_LABELS,
+  isPaymentChoiceCard,
   isReceiptSplitCard,
   type ChatMessageRow,
   type ReceiptItemChanges,
@@ -107,6 +108,7 @@ export function ChatView({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ message: string; retry: (() => void) | null } | null>(null);
+  const [prefill, setPrefill] = useState<{ text: string; nonce: number } | null>(null);
   const [quotaPrompt, setQuotaPrompt] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -261,6 +263,26 @@ export function ChatView({
     }
 
     setSending(false);
+  }
+
+  /** C4 (T5) — ตอบการ์ดถามกลับ: เงินสด/โอน = จดเลย · แยก = ปิดคำถามแล้วเติมข้อความให้พิมพ์ยอดต่อ */
+  async function handleChoosePayment(messageId: string, method: "cash" | "transfer" | "split") {
+    const card = messages.find((m) => m.id === messageId)?.cardData;
+    const res = await apiFetch<{ message: ChatMessageRow }>(`${apiBase}/${messageId}/choose-payment`, {
+      method: "POST",
+      body: JSON.stringify({ paymentMethod: method }),
+    });
+    if (!res.ok) {
+      if (res.code === "already_answered") router.refresh();
+      throw new Error(res.message);
+    }
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.data.message : m)));
+    if (method === "split" && card && isPaymentChoiceCard(card)) {
+      const base = (card.sourceText ?? "").trim();
+      setPrefill({ text: `${base}${base ? " " : ""}เงินสด `, nonce: Date.now() });
+    } else {
+      router.refresh();
+    }
   }
 
   async function handleCategoryChange(messageId: string, category: string) {
@@ -537,6 +559,7 @@ export function ChatView({
             setSending(false);
           }}
           sending={sending}
+          prefill={prefill}
         />
       }
     >
@@ -581,6 +604,7 @@ export function ChatView({
             onPaymentMethodChange={handlePaymentMethodChange}
             onKindChange={handleKindChange}
             onReceiptMetaChange={handleReceiptMetaChange}
+            onChoosePayment={variant === "shop" ? handleChoosePayment : undefined}
             variant={variant}
           />
         ))}
