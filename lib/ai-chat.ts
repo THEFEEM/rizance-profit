@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_TONE_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
 import { AiUnavailableError, reportAiError } from "@/lib/ai-error";
+import { INSIGHT_PERIODS, isInsightPeriod, type InsightPeriod } from "@/lib/pos-sales-insights";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
@@ -29,6 +30,7 @@ export type RizqAction =
   | { type: "record"; entry: ParsedEntry }
   | { type: "records"; entries: ParsedEntry[] }
   | { type: "query"; period: string; metric: string }
+  | { type: "insights"; period: InsightPeriod }
   | { type: "reply"; reply: string }
   | { type: "error"; reply: string; failure?: AiUnavailableError };
 
@@ -251,6 +253,28 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
     {
       type: "function",
       function: {
+        name: "get_sales_insights",
+        description:
+          "วิเคราะห์ยอดขายหน้าร้านจาก POS: สินค้าขายดี/ขายไม่ดี ชั่วโมงหรือวันที่ขายดี ยอดเฉลี่ยต่อบิล ส่วนลด ต้นทุน/กำไรขั้นต้นรายสินค้า " +
+          "หรือเมื่อเจ้าของร้านขอคำแนะนำว่าร้านควรทำอะไรต่อ",
+        parameters: {
+          type: "object",
+          properties: {
+            period: {
+              type: "string",
+              enum: [...INSIGHT_PERIODS],
+              description:
+                "today=วันนี้, yesterday=เมื่อวาน, last_7=7 วัน/สัปดาห์นี้/อาทิตย์นี้, last_30=30 วัน, month=เดือนนี้, last_month=เดือนที่แล้ว · ไม่ระบุ → last_7",
+            },
+          },
+          required: ["period"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
         name: "get_financial_summary",
         description:
           "ดึงข้อมูลสรุปการเงินเมื่อผู้ใช้ถามเกี่ยวกับกำไร รายรับ รายจ่าย เงินคงเหลือ หรือสถานะการเงิน",
@@ -300,6 +324,8 @@ function buildPrompt(todayDate: string): string {
     "- ถ้าเป็นการบันทึกรายรับ/รายจ่ายที่ชัดเจน (เช่น 'ซื้อกาแฟ 100') → เรียก record_entry\n" +
     "- ถ้าถามสรุปการเงิน กำไร รายรับ รายจ่าย เงินคงเหลือ หรือหมวดค่าใช้จ่าย → เรียก get_financial_summary เท่านั้น (ห้ามตอบสรุปเป็นข้อความเอง)\n" +
     "- ถ้าถามยอดรับหรือยอดขายแยกเงินสดกับเงินโอน เช่น 'วันนี้ยอดขายเท่าไร แยกสดกับโอน' → ใช้ metric=income_by_method ถ้าถามว่าเงินเหลือเท่าไร → ใช้ metric=on_hand\n" +
+    "- ถ้าถามวิเคราะห์การขาย เช่น 'อะไรขายดี', 'ช่วงไหนขายดี', 'ส่วนลดเท่าไร', 'เมนูไหนกำไรดี', 'ควรทำอะไรต่อ', 'แนะนำร้านหน่อย' → เรียก get_sales_insights (ห้ามตอบเอง)\n" +
+    "- ถ้าถามรายรับ รายจ่าย กำไร (รายรับหักรายจ่าย) เงินคงเหลือ หรือหมวดค่าใช้จ่ายของบัญชี → get_financial_summary\n" +
     "- ถ้าทักทาย คุยทั่วไป หรือไม่ใช่ทั้งสองอย่าง → ตอบเป็นข้อความภาษาไทยโดยไม่เรียก tool\n" +
     "สำหรับ record_entry: ถ้าข้อมูลไม่พอ (ไม่มีจำนวนเงิน) ใส่ reply ถามกลับ ห้ามเดา amount\n" +
     "สำหรับ record_entry: หมวดหมู่เลือก key จาก list เท่านั้น\n" +
@@ -361,6 +387,14 @@ export async function parseUserMessage(
 
     if (toolCalls && toolCalls.length > 0) {
       const functionCalls = toolCalls.filter((call) => call.type === "function");
+      const insightsCall = periodFollowUp
+        ? undefined
+        : functionCalls.find((call) => call.function.name === "get_sales_insights");
+      if (insightsCall) {
+        const out = parseToolArgs(insightsCall.function.arguments);
+        return { type: "insights", period: isInsightPeriod(out.period) ? out.period : "last_7" };
+      }
+
       const summaryCall = functionCalls.find((call) => call.function.name === "get_financial_summary");
       if (summaryCall) {
         const out = parseToolArgs(summaryCall.function.arguments);
@@ -415,6 +449,7 @@ export async function parseTextEntry(
     case "records":
       return action.entries[0];
     case "query":
+    case "insights":
       return emptyParsed("", false);
   }
 }

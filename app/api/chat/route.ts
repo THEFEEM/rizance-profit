@@ -18,6 +18,8 @@ import {
 } from "@/lib/rizq-summary";
 import { consumeAiRequest } from "@/lib/consume-ai-request";
 import { aiUnavailableResponse } from "@/lib/ai-error";
+import { getSalesInsights } from "@/lib/pos-sales-insights";
+import { adviseFromInsights, formatInsightsAnswer, noSalesAnswer } from "@/lib/rizq-insights";
 import { getRizqFollowUpPeriod, recentRizqQuestions } from "@/lib/rizq-context";
 import { getCurrentUser } from "@/lib/session";
 import type { PaymentMethod } from "@/types";
@@ -158,6 +160,14 @@ export async function POST(req: NextRequest) {
         const messages = [];
         for (const entry of action.entries) messages.push(await recordEntry(user.id, entry));
         return NextResponse.json({ data: { userMessage, messages } });
+      }
+
+      case "insights": {
+        // C1 · ตัวเลขจาก POS (ตรงกับหน้าสรุปยอด) + คำแนะนำ 3 ข้อที่อ้างตัวเลขจริง
+        const insights = await getSalesInsights(user.id, action.period);
+        if (insights.bills === 0) return respond(replyAssistant(user.id, noResult(noSalesAnswer(insights))));
+        const { tips } = await adviseFromInsights(insights, trimmed);
+        return respond(replyAssistant(user.id, formatInsightsAnswer(insights, tips)));
       }
 
       case "query": {
