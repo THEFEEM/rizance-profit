@@ -17,7 +17,7 @@ import { getCurrentUser } from "@/lib/session";
 import type { PaymentMethod } from "@/types";
 
 const UNCLEAR_SLIP_MESSAGE =
-  "อ่านสลิปไม่ชัด ลองถ่ายใหม่ให้ชัดขึ้น หรือพิมพ์รายการเองได้ค่ะ";
+  "อ่านสลิปไม่ชัด ลองถ่ายใหม่ให้ชัดขึ้น หรือพิมพ์รายการเองได้ครับ";
 
 function isSupportedMediaType(value: unknown): value is "image/jpeg" | "image/png" {
   return value === "image/jpeg" || value === "image/png";

@@ -527,7 +527,7 @@ export function ChatReceiptCard({
         )}
         {card.confidence === "low" && (
           <p className="mt-2 text-xs" style={{ color: "#F87171" }}>
-            Rizq ไม่แน่ใจ ตรวจสอบด้วยนะคะ
+            Rizq ไม่แน่ใจ ตรวจสอบด้วยนะครับ
           </p>
         )}
       </div>

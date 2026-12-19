@@ -17,6 +17,7 @@ import {
   getFinancialContext,
 } from "@/lib/rizq-summary";
 import { consumeAiRequest } from "@/lib/consume-ai-request";
+import { aiUnavailableResponse } from "@/lib/ai-error";
 import { getRizqFollowUpPeriod, recentRizqQuestions } from "@/lib/rizq-context";
 import { getCurrentUser } from "@/lib/session";
 import type { PaymentMethod } from "@/types";
@@ -38,14 +39,14 @@ async function recordEntry(
   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
     return replyAssistant(
       userId,
-      "ขอโทษค่ะ ไม่เข้าใจจำนวนเงิน ลองพิมพ์เช่น 'ซื้อกาแฟ 100'",
+      "ขอโทษครับ ไม่เข้าใจจำนวนเงิน ลองพิมพ์เช่น 'ซื้อกาแฟ 100'",
     );
   }
 
   if (parsed.confidence === "low") {
     return replyAssistant(
       userId,
-      "ไม่แน่ใจว่าจะบันทึกอะไร ลองพิมพ์ให้ชัด เช่น 'ซื้อกาแฟ 100'",
+      "ไม่แน่ใจว่าจะบันทึกอะไรครับ ลองพิมพ์ให้ชัด เช่น 'ซื้อกาแฟ 100'",
     );
   }
 
@@ -142,13 +143,22 @@ export async function POST(req: NextRequest) {
 
     switch (action.type) {
       case "error":
-        return respond(replyAssistant(user.id, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลัง")));
+        // C3 · 503 → consumeAiRequest ROLLBACK ข้อความผู้ใช้ + เครดิต หน้าแชทโชว์เหตุผล + ปุ่มลองใหม่
+        if (action.failure) return aiUnavailableResponse(action.failure);
+        return respond(replyAssistant(user.id, noResult("ตอนนี้ใช้งานไม่ได้ ลองใหม่อีกครั้งภายหลังครับ")));
 
       case "reply":
         return respond(replyAssistant(user.id, action.reply));
 
       case "record":
         return respond(recordEntry(user.id, action.entry));
+
+      case "records": {
+        // C2 · ทุกรายการอยู่ใน transaction เดียวของ consumeAiRequest: จดครบหรือไม่จดเลย
+        const messages = [];
+        for (const entry of action.entries) messages.push(await recordEntry(user.id, entry));
+        return NextResponse.json({ data: { userMessage, messages } });
+      }
 
       case "query": {
         const context = await getFinancialContext(

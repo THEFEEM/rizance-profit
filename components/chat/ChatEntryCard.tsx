@@ -159,7 +159,7 @@ export function ChatEntryCard({
         <p className="mt-1 text-xs text-rz-hint">{card.entryDate}</p>
 
         {card.confidence === "low" && (
-          <p className="mt-2 text-xs text-rz-red">Rizq ไม่แน่ใจ ตรวจสอบด้วยนะคะ</p>
+          <p className="mt-2 text-xs text-rz-red">Rizq ไม่แน่ใจ ตรวจสอบด้วยนะครับ</p>
         )}
       </div>
 

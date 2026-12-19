@@ -1,5 +1,6 @@
 import "server-only";
 
+import { RIZQ_TONE_PROMPT } from "@/lib/rizq-context";
 import OpenAI from "openai";
 import { fixThaiYear, periodRange, THAI_BE_DATE_PROMPT, today } from "@/lib/date";
 import { personalPeriodSummary } from "@/lib/personal-queries";
@@ -194,6 +195,7 @@ function buildPrompt(text: string, todayDate: string): string {
     "- ถ้าถามสรุปการใช้จ่าย เงินเหลือ งบประมาณ → เรียก get_personal_summary เท่านั้น\n" +
     "- ถ้าทักทาย คุยทั่วไป → ตอบเป็นข้อความภาษาไทยโดยไม่เรียก tool\n" +
     "สำหรับ record_personal_entry: ถ้าข้อมูลไม่พอ ใส่ reply ถามกลับ ห้ามเดา amount\n" +
+    RIZQ_TONE_PROMPT +
     THAI_BE_DATE_PROMPT
   );
 }
@@ -301,10 +303,10 @@ export async function parsePersonalUserMessage(
 
     return {
       type: "reply",
-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ค่าอาหาร 150'",
+      reply: "ขอโทษครับ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ค่าอาหาร 150'",
     };
   } catch {
-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
+    return { type: "error", reply: "ขอโทษครับ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
   }
 }
 

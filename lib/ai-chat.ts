@@ -1,8 +1,9 @@
 import "server-only";
 
 import OpenAI from "openai";
-import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
+import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_TONE_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
 import { fixThaiYear, THAI_BE_DATE_PROMPT } from "@/lib/date";
+import { AiUnavailableError, reportAiError } from "@/lib/ai-error";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
@@ -20,13 +21,19 @@ export type ParsedEntry = {
   confidence: "low" | "medium" | "high";
   reply: string | null;
   error?: boolean;
+  /** C2 · ยอดรวมที่ผู้ใช้บอก เมื่อแยกเป็นหลายรายการ (เช่น ขายได้ 3200 → เงินสด 1200 + โอน 2000) */
+  splitTotal?: number | null;
 };
 
 export type RizqAction =
   | { type: "record"; entry: ParsedEntry }
+  | { type: "records"; entries: ParsedEntry[] }
   | { type: "query"; period: string; metric: string }
   | { type: "reply"; reply: string }
-  | { type: "error"; reply: string };
+  | { type: "error"; reply: string; failure?: AiUnavailableError };
+
+/** ข้อความเดียวจดได้ไม่เกินเท่านี้ กันโมเดลแตกรายการผิดปกติ */
+export const MAX_ENTRIES_PER_MESSAGE = 8;
 
 function emptyParsed(reply: string, error = false): ParsedEntry {
   return {
@@ -45,7 +52,8 @@ function emptyParsed(reply: string, error = false): ParsedEntry {
 function getClient(): OpenAI | null {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  return new OpenAI({ apiKey, timeout: 12_000, maxRetries: 0 });
+  // C3 · เดิม 12 วินาทีและไม่ retry → เจอ "ใช้งานไม่ได้" บ่อย
+  return new OpenAI({ apiKey, timeout: 15_000, maxRetries: 1 });
 }
 
 function isValidDateString(value: unknown): value is string {
@@ -93,7 +101,89 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedEntry {
     confidence,
     reply: typeof out.reply === "string" ? out.reply : null,
     error: false,
+    splitTotal:
+      typeof out.split_total === "number" && Number.isFinite(out.split_total) && out.split_total > 0
+        ? out.split_total
+        : null,
   };
+}
+
+const toCents = (amount: number) => Math.round(amount * 100);
+const bahtText = (cents: number) =>
+  `฿${(cents / 100).toLocaleString("th-TH", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+const methodText = (method: ParsedEntry["paymentMethod"]) =>
+  method === "transfer" ? "โอน" : method === "cash" ? "เงินสด" : "ไม่ระบุ";
+
+const SPLIT_EXAMPLE = "ลองพิมพ์ใหม่ เช่น 'ขายได้ 3200 เงินสด 1200 โอน 2000'";
+
+/**
+ * C2 · ตรวจรายการที่ AI แตกจากข้อความเดียว (คิดเป็นสตางค์ ไม่ใช้ float บวกกัน)
+ * - บรรทัดยอดรวมที่เท่ากับผลรวมรายการย่อยพอดี → ตัดทิ้ง ไม่จดซ้ำ
+ * - ยอดรวมที่ผู้ใช้บอกไม่ตรงกับผลรวม → ไม่จดเลย ถามกลับ (THEFEEM เลือก 19 ธ.ค.)
+ * - รายการไหนข้อมูลไม่พอ → ไม่จดเลย ถามกลับ (ไม่จดครึ่งเดียว)
+ */
+export function reconcileRecordEntries(
+  raw: ParsedEntry[],
+): { ok: true; entries: ParsedEntry[] } | { ok: false; reply: string } {
+  const asked = raw.find((entry) => entry.reply);
+  if (asked?.reply) return { ok: false, reply: asked.reply };
+
+  if (raw.length > MAX_ENTRIES_PER_MESSAGE) {
+    return { ok: false, reply: `ข้อความเดียวจดได้ไม่เกิน ${MAX_ENTRIES_PER_MESSAGE} รายการครับ แบ่งส่งทีละข้อความได้เลย` };
+  }
+  if (raw.length <= 1) return { ok: true, entries: raw };
+
+  if (raw.some((entry) => !entry.kind || entry.amount == null || entry.amount <= 0 || entry.confidence === "low")) {
+    return { ok: false, reply: `มีบางรายการที่ไม่แน่ใจจำนวนเงินหรือประเภท เลยยังไม่ได้จดครับ ${SPLIT_EXAMPLE}` };
+  }
+
+  const kept: ParsedEntry[] = [];
+  for (const kind of ["income", "expense"] as const) {
+    let group = raw.filter((entry) => entry.kind === kind);
+    if (group.length === 0) continue;
+
+    let statedTotal = group.find((entry) => entry.splitTotal != null)?.splitTotal ?? null;
+
+    if (group.length >= 2) {
+      const cents = group.map((entry) => toCents(entry.amount!));
+      const sum = cents.reduce((a, b) => a + b, 0);
+      // บรรทัดที่เป็นยอดรวมของบรรทัดอื่นพอดี (เลือกบรรทัดที่ไม่มีวิธีจ่ายก่อน)
+      const totalIndexes = cents
+        .map((value, index) => (value * 2 === sum ? index : -1))
+        .filter((index) => index >= 0);
+      const totalIndex =
+        totalIndexes.find((index) => group[index].paymentMethod == null) ?? totalIndexes[0];
+      if (totalIndex !== undefined) {
+        statedTotal = statedTotal ?? group[totalIndex].amount;
+        group = group.filter((_, index) => index !== totalIndex);
+      } else if (group.length >= 3) {
+        // "ขายได้ 3200 เงินสด 1200 โอน 1500" → บรรทัด 3200 ไม่มีวิธีจ่าย ส่วนที่เหลือมีครบ
+        const bare = group.filter((entry) => entry.paymentMethod == null);
+        if (bare.length === 1) {
+          statedTotal = statedTotal ?? bare[0].amount;
+          group = group.filter((entry) => entry !== bare[0]);
+        }
+      }
+    }
+
+    if (statedTotal != null) {
+      const partsCents = group.map((entry) => toCents(entry.amount!));
+      const partsSum = partsCents.reduce((a, b) => a + b, 0);
+      if (partsSum !== toCents(statedTotal)) {
+        const parts = group.map((entry, index) => `${methodText(entry.paymentMethod)} ${bahtText(partsCents[index])}`).join(" + ");
+        return {
+          ok: false,
+          reply:
+            `ยอดรวม ${bahtText(toCents(statedTotal))} แต่ ${parts} = ${bahtText(partsSum)} ไม่ตรงกันครับ ` +
+            `เลยยังไม่ได้จด ${SPLIT_EXAMPLE}`,
+        };
+      }
+    }
+    kept.push(...group);
+  }
+
+  // คงลำดับตามที่ผู้ใช้พิมพ์
+  return { ok: true, entries: raw.filter((entry) => kept.includes(entry)) };
 }
 
 function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
@@ -142,6 +232,11 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
               type: "string",
               enum: ["low", "medium", "high"],
             },
+            split_total: {
+              type: ["number", "null"],
+              description:
+                "ใช้เมื่อผู้ใช้บอกยอดรวมแล้วแยกเป็นหลายส่วน เช่น 'ขายได้ 3200 เงินสด 1200 โอน 2000' → ใส่ 3200 ในทุกรายการที่แยก ถ้าไม่ได้แยกใส่ null",
+            },
             reply: {
               type: ["string", "null"],
               description:
@@ -183,6 +278,21 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
   ];
 }
 
+/** C2 · ข้อความเดียวหลายรายการ */
+export const RIZQ_SPLIT_PROMPT =
+  "หลายรายการในข้อความเดียว → เรียก record_entry หลายครั้ง ครั้งละ 1 รายการ:\n" +
+  "- 'ขายได้ 3200 เงินสด 1200 โอน 2000' → 2 ครั้ง: income 1200 cash และ income 2000 transfer ทั้งคู่ split_total=3200 ห้ามจดยอดรวม 3200 เป็นอีกรายการ\n" +
+  "- 'ซื้อน้ำแข็ง 40 ไข่ 120' → 2 ครั้ง (expense 40, expense 120) split_total=null\n" +
+  "- ห้ามแก้ตัวเลขให้บวกกันลงตัวเอง ใส่ตามที่ผู้ใช้พิมพ์\n";
+
+/** C5 · ตัวอย่างหมวดที่เคยจดผิด */
+export const RIZQ_CATEGORY_EXAMPLES =
+  "ตัวอย่างหมวด:\n" +
+  "- 'ขาย(โอน) 5400' หรือ 'ขายได้ 5400 โอน' → income storefront transfer ('โอน' คือวิธีรับเงิน ไม่ใช่เดลิเวอรี และไม่ใช่ออนไลน์)\n" +
+  "- ขายที่ไม่บอกช่องทาง → storefront · delivery เฉพาะเมื่อพูดถึง Grab, LINE MAN, Foodpanda, Robinhood, ไรเดอร์ หรือเดลิเวอรี · online เฉพาะเมื่อพูดถึง Shopee, Lazada, TikTok, Facebook, LINE OA, ไลฟ์ หรือออนไลน์\n" +
+  "- น้ำแข็ง ผัก เนื้อ หมู ไก่ ไข่ นม แป้ง น้ำตาล เมล็ดกาแฟ แก๊สหุงต้ม แก้ว ถุง กล่อง หลอด → expense materials\n" +
+  "- ค่าส่ง Flash, Kerry, ไปรษณีย์ → shipping · ค่าไฟ ค่าน้ำ ค่าเน็ต → utilities · ค่าจ้าง เงินเดือนลูกจ้าง → wage · ยิงแอด บูสต์โพสต์ → marketing · หม้อ เตา ตู้เย็น → equipment\n";
+
 function buildPrompt(todayDate: string): string {
   return (
     `วันนี้คือ ${todayDate}\n` +
@@ -194,6 +304,9 @@ function buildPrompt(todayDate: string): string {
     "สำหรับ record_entry: ถ้าข้อมูลไม่พอ (ไม่มีจำนวนเงิน) ใส่ reply ถามกลับ ห้ามเดา amount\n" +
     "สำหรับ record_entry: หมวดหมู่เลือก key จาก list เท่านั้น\n" +
     "สำหรับ record_entry: ถ้าผู้ใช้ระบุหมวดหมู่มาด้วย เช่น 'ค่าไฟ 850 สาธารณูปโภค' หรือ 'กาแฟ 100 วัตถุดิบ' ให้ใช้หมวดที่ผู้ใช้ระบุ (map เป็น key ที่ตรง)\n" +
+    RIZQ_SPLIT_PROMPT +
+    RIZQ_CATEGORY_EXAMPLES +
+    RIZQ_TONE_PROMPT +
     THAI_BE_DATE_PROMPT
   );
 }
@@ -220,7 +333,11 @@ export async function parseUserMessage(
   }
   const client = getClient();
   if (!client) {
-    return { type: "error", reply: "Rizq ยังไม่พร้อม" };
+    return {
+      type: "error",
+      reply: "Rizq ยังไม่พร้อม",
+      failure: reportAiError("chat.parse", new AiUnavailableError("config", "OPENAI_API_KEY missing")),
+    };
   }
 
   try {
@@ -231,6 +348,7 @@ export async function parseUserMessage(
         ? tools.filter((tool) => tool.type === "function" && tool.function.name === "get_financial_summary")
         : tools,
       tool_choice: "auto",
+      ...(periodFollowUp ? {} : { parallel_tool_calls: true }),
       messages: [
         { role: "system", content: `${buildPrompt(todayDate)}\n${RIZQ_HISTORY_PROMPT}` },
         ...recentQuestions.map((content) => ({ role: "user" as const, content })),
@@ -242,23 +360,25 @@ export async function parseUserMessage(
     const toolCalls = message?.tool_calls;
 
     if (toolCalls && toolCalls.length > 0) {
-      const call = toolCalls[0];
-      if (call.type === "function") {
-        const out = parseToolArgs(call.function.arguments);
+      const functionCalls = toolCalls.filter((call) => call.type === "function");
+      const summaryCall = functionCalls.find((call) => call.function.name === "get_financial_summary");
+      if (summaryCall) {
+        const out = parseToolArgs(summaryCall.function.arguments);
+        const period = periodFollowUp ?? (typeof out.period === "string" ? out.period : "month");
+        const metric = typeof out.metric === "string" ? out.metric : "summary";
+        return { type: "query", period, metric };
+      }
 
-        if (call.function.name === "get_financial_summary") {
-          const period = periodFollowUp ?? (typeof out.period === "string" ? out.period : "month");
-          const metric = typeof out.metric === "string" ? out.metric : "summary";
-          return { type: "query", period, metric };
-        }
-
-        if (!periodFollowUp && call.function.name === "record_entry") {
-          const entry = parseRecordArgs(out);
-          if (entry.reply) {
-            return { type: "reply", reply: entry.reply };
-          }
-          return { type: "record", entry };
-        }
+      const recordCalls = periodFollowUp
+        ? []
+        : functionCalls.filter((call) => call.function.name === "record_entry");
+      if (recordCalls.length > 0) {
+        const checked = reconcileRecordEntries(
+          recordCalls.map((call) => parseRecordArgs(parseToolArgs(call.function.arguments))),
+        );
+        if (!checked.ok) return { type: "reply", reply: checked.reply };
+        if (checked.entries.length === 1) return { type: "record", entry: checked.entries[0] };
+        return { type: "records", entries: checked.entries };
       }
     }
 
@@ -269,10 +389,12 @@ export async function parseUserMessage(
 
     return {
       type: "reply",
-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ซื้อกาแฟ 100'",
+      reply: "ขอโทษครับ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ซื้อกาแฟ 100'",
     };
-  } catch {
-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
+  } catch (error) {
+    // C3 · ไม่กลืน error: log เหตุจริง แล้วส่งเหตุผลให้ route ตอบ 503 + ปุ่มลองใหม่
+    const failure = reportAiError("chat.parse", error);
+    return { type: "error", reply: "ขอโทษครับ ระบบมีปัญหา ลองใหม่อีกครั้ง", failure };
   }
 }
 
@@ -290,6 +412,8 @@ export async function parseTextEntry(
       return emptyParsed(action.reply, false);
     case "record":
       return action.entry;
+    case "records":
+      return action.entries[0];
     case "query":
       return emptyParsed("", false);
   }

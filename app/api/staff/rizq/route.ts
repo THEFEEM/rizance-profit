@@ -7,7 +7,7 @@ import { parseUserMessage } from "@/lib/ai-chat";
 import { today } from "@/lib/date";
 
 const inputSchema = z.object({ text: z.string().trim().min(1).max(500), branchId: z.string().uuid() });
-const guidance = "บัญชีพนักงานใช้ Rizq ช่วยเตรียมรายการได้ค่ะ ลองพิมพ์ ‘ซื้อวัตถุดิบ 350 บาท จ่ายเงินโอน’";
+const guidance = "บัญชีพนักงานใช้ Rizq ช่วยเตรียมรายการได้ครับ ลองพิมพ์ ‘ซื้อวัตถุดิบ 350 บาท จ่ายเงินโอน’";
 
 export async function POST(req: Request) {
   if (!profitStaffEnabled) return new NextResponse(null, { status: 404 });
@@ -20,7 +20,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: { message: "บัญชีนี้ไม่มีสิทธิ์บันทึกที่สาขานี้" } }, { status: 403 });
   }
   if (/กำไร|ยอดรวม|สถิติ|งบดุล|export|ดูรายงาน|ยอดขาย.*เท่า/u.test(text.toLowerCase())) {
-    return NextResponse.json({ data: { message: "บัญชีนี้ดูได้เฉพาะรายการที่คุณบันทึกค่ะ" } });
+    return NextResponse.json({ data: { message: "บัญชีนี้ดูได้เฉพาะรายการที่คุณบันทึกครับ" } });
   }
   return consumeAiRequest(req, actor.id, "rizq_chat", { mode: "regular" }, async (noResult) => {
     const action = await parseUserMessage(text, today());

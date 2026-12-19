@@ -38,7 +38,7 @@ async function recordEntry(
   if (!parsed.kind || parsed.amount == null || parsed.amount <= 0) {
     return replyAssistant(
       userId,
-      "ขอโทษค่ะ ไม่เข้าใจจำนวนเงิน ลองพิมพ์เช่น 'ค่าอาหาร 150'",
+      "ขอโทษครับ ไม่เข้าใจจำนวนเงิน ลองพิมพ์เช่น 'ค่าอาหาร 150'",
     );
   }
 

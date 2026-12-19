@@ -1,7 +1,7 @@
 import "server-only";
 
 import OpenAI from "openai";
-import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
+import { getRizqFollowUpPeriod, RIZQ_CLARIFY_METRIC, RIZQ_HISTORY_PROMPT, RIZQ_TONE_PROMPT, RIZQ_UNSUPPORTED_PERIOD } from "@/lib/rizq-context";
 import { fixThaiYear, periodRange, THAI_BE_DATE_PROMPT, today } from "@/lib/date";
 import { query } from "@/lib/db";
 import { computeProfit } from "@/lib/money";
@@ -159,6 +159,7 @@ function buildPrompt(todayDate: string): string {
     "- บันทึกรายการ → record_booth_entry\n" +
     "- ถามสรุป กำไร แบ่งกำไร → get_booth_summary (include_split=true เมื่อถามแบ่งกำไร)\n" +
     "- ทักทาย/คุยทั่วไป → ตอบเป็นข้อความ\n" +
+    RIZQ_TONE_PROMPT +
     THAI_BE_DATE_PROMPT
   );
 }
@@ -310,9 +311,9 @@ export async function parseBoothUserMessage(
 
     return {
       type: "reply",
-      reply: "ขอโทษค่ะ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ขายได้ 5000'",
+      reply: "ขอโทษครับ ไม่เข้าใจ ลองพิมพ์ใหม่ เช่น 'ขายได้ 5000'",
     };
   } catch {
-    return { type: "error", reply: "ขอโทษค่ะ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
+    return { type: "error", reply: "ขอโทษครับ ระบบมีปัญหา ลองใหม่อีกครั้ง" };
   }
 }

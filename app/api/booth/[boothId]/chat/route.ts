@@ -46,7 +46,7 @@ async function recordEntry(
     return replyAssistant(
       userId,
       boothId,
-      "ขอโทษค่ะ ไม่เข้าใจจำนวนเงิน ลองพิมพ์เช่น 'ขายได้ 5000'",
+      "ขอโทษครับ ไม่เข้าใจจำนวนเงิน ลองพิมพ์เช่น 'ขายได้ 5000'",
     );
   }
 
