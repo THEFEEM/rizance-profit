@@ -47,7 +47,7 @@ export function RegularStatsRows({
           bold
         />
         <Row
-          label="กำไร"
+          label="รายรับหักรายจ่าย"
           value={formatMoney(profit, currency)}
           valueClass={`text-lg font-medium ${profitColor}`}
           bold

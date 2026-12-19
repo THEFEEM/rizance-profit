@@ -86,6 +86,8 @@ export function StatsSummaryCards({
   currency = "THB",
   accent = "green",
   variant = "profit",
+  profitLabel = "กำไรสุทธิ",
+  profitRateLabel = "อัตรากำไร",
   remaining,
   budgetUsedPct = 0,
   balance,
@@ -102,6 +104,9 @@ export function StatsSummaryCards({
   balance?: string;
   /** Savings progress from goals (current / target aggregate). */
   savingsRatePct?: number;
+  /** B1 (T2) — โหมดร้านใช้ "รายรับหักรายจ่าย" แทน "กำไรสุทธิ" (ยังไม่หักต้นทุนสินค้า) */
+  profitLabel?: string;
+  profitRateLabel?: string;
 }) {
   if (variant === "personal") {
     const balanceValue = balance ?? profit ?? "0.00";
@@ -178,13 +183,13 @@ export function StatsSummaryCards({
       />
       <SummaryCard label="รายจ่ายรวม" value={formatMoney(expense, currency)} tone="red" />
       <SummaryCard
-        label="กำไรสุทธิ"
+        label={profitLabel}
         value={formatMoney(profitValue, currency)}
         tone={profitTone}
         accent={accent}
       />
       <SummaryCard
-        label="อัตรากำไร"
+        label={profitRateLabel}
         value={`${profitRatePercent(income, profitValue)}%`}
         tone={accent}
         accent={accent}

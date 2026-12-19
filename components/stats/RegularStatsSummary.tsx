@@ -23,6 +23,8 @@ import { computeShopOnHand } from "@/lib/shop-on-hand";
 import { shopMemberProfitWithdrawable } from "@/lib/shop-profit-withdrawable";
 import { StatsPeriodSelector, type StatsPeriodKey } from "@/components/stats/StatsPeriodSelector";
 import { StatsSummaryCards } from "@/components/stats/StatsSummaryCards";
+import { PosGrossProfitCard } from "@/components/PosGrossProfitCard";
+import { posGrossProfit } from "@/lib/pos-gross-profit";
 import { DailyProfitChart } from "@/components/stats/DailyProfitChart";
 import { BreakdownSection, ProgressBarRow } from "@/components/stats/BreakdownSection";
 import { SplitProfitCard } from "@/components/shared/SplitProfitCard";
@@ -97,11 +99,14 @@ export async function RegularStatsSummary({
     cashTransfer,
     fixedVariable,
     dailySeries,
+    posGross,
   ] = await Promise.all([
     periodSummary(user.id, period),
     periodIncomeByCashTransfer(user.id, start, end),
     periodExpenseByFixedVariable(user.id, start, end),
     dailyProfitSeries(user.id, start, end),
+    // B1 (T2) — กำไรขั้นต้นจาก POS ช่วงเดียวกัน
+    posGrossProfit(user.id, start, end),
   ]);
 
   const totalIncome = periodData.income;
@@ -126,7 +131,10 @@ export async function RegularStatsSummary({
           expense={totalExpense}
           profit={periodData.profit}
           currency={user.currency}
+          profitLabel="รายรับหักรายจ่าย"
+          profitRateLabel="เหลือจากรายรับ"
         />
+        <PosGrossProfitCard data={posGross} currency={user.currency} periodLabel="ช่วงนี้" />
         <p className="px-4 pt-2 text-center text-xs text-rz-hint">
           {formatPeriodRangeLabel(periodData.start, periodData.end)}
           {entryTotal > 0 && ` · ${entryTotal.toLocaleString()} รายการ`}
@@ -134,7 +142,7 @@ export async function RegularStatsSummary({
       </div>
 
       <section className="mt-6 px-4">
-        <h2 className="mb-2.5 text-sm font-medium text-rz-text">กำไรรายวัน</h2>
+        <h2 className="mb-2.5 text-sm font-medium text-rz-text">รายรับหักรายจ่ายรายวัน</h2>
         <div className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card p-3">
           <DailyProfitChart data={chartData} currency={user.currency} />
         </div>

@@ -4,7 +4,9 @@ import {
   listIncomeByDate,
   listExpenseByDate,
 } from "@/lib/queries";
-import { today } from "@/lib/date";
+import { currentMonth, monthRange, today } from "@/lib/date";
+import { posGrossProfit } from "@/lib/pos-gross-profit";
+import { PosGrossProfitCard } from "@/components/PosGrossProfitCard";
 import { computeShopOnHand } from "@/lib/shop-on-hand";
 import { shopMemberProfitWithdrawable } from "@/lib/shop-profit-withdrawable";
 import { shopSplitProfit } from "@/lib/shop-split";
@@ -22,7 +24,7 @@ import type { PaymentMethod } from "@/types/booth";
 /** Regular-shop Today — total sales hero + today's breakdown + partner split. */
 export async function RegularToday({ user }: { user: User }) {
   const date = today();
-  const [monthly, summary, incomes, expenses, onHand, split, shopWithdrawals] =
+  const [monthly, summary, incomes, expenses, onHand, split, shopWithdrawals, posGross] =
     await Promise.all([
     monthToDateSummary(user.id),
     dailySummary(user.id, date),
@@ -31,6 +33,8 @@ export async function RegularToday({ user }: { user: User }) {
     computeShopOnHand(user.id),
     shopSplitProfit(user.id, date, date),
     shopMemberProfitWithdrawable(user.id),
+    // B1 (T2) — กำไรขั้นต้นจาก POS เดือนนี้ (แยกจากรายรับหักรายจ่าย ไม่กระทบส่วนแบ่งหุ้นส่วน)
+    posGrossProfit(user.id, monthRange(currentMonth()).start, date),
   ]);
 
   const { cashOnHand, transferOnHand, totalOnHand } = onHand;
@@ -76,8 +80,10 @@ export async function RegularToday({ user }: { user: User }) {
         transferOnHand={transferOnHand}
         currency={user.currency}
         salesLabel="ยอดขายเดือนนี้"
-        profitLabel="กำไรเดือนนี้"
+        profitLabel="รายรับหักรายจ่าย เดือนนี้"
       />
+
+      <PosGrossProfitCard data={posGross} currency={user.currency} periodLabel="เดือนนี้" />
 
       <TodayStatCards
         income={summary.income}
