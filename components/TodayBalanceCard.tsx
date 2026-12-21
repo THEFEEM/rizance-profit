@@ -1,5 +1,6 @@
 import { formatMoney, moneySign } from "@/lib/money";
 import { MoneyPrivacyToggle } from "@/components/MoneyPrivacy";
+import { OnHandBreakdownButton } from "@/components/shop/OnHandBreakdown";
 
 function profitColor(amount: string): string {
   const sign = moneySign(amount);
@@ -73,12 +74,15 @@ export function TodayBalanceCard({
             amount={cumulativeProfit}
             currency={currency}
           />
-          <GridCell
-            label="เงินคงเหลือ"
-            amount={totalOnHand}
-            currency={currency}
-            amountClassName="text-xl"
-          />
+          {/* B5 (T12) — กดดูที่มาของยอด + ตั้งยอดตั้งต้น */}
+          <OnHandBreakdownButton>
+            <GridCell
+              label="เงินคงเหลือ"
+              amount={totalOnHand}
+              currency={currency}
+              amountClassName="text-xl"
+            />
+          </OnHandBreakdownButton>
         </div>
 
         <div className="my-3 border-t-[0.5px] border-rz-border" />

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { getShopProfile } from "@/lib/shop-profile-queries";
 import { getPosBillDetail } from "@/lib/pos-bill-queries";
 import { readReceiptToken } from "@/lib/pos-receipt-token";
 
@@ -16,12 +16,17 @@ export async function POST(req: NextRequest) {
 
   const bill = await getPosBillDetail(scope.userId, scope.billId);
   if (!bill) return unavailable();
-  const { rows } = await query<{ shop_name: string }>("SELECT shop_name FROM users WHERE id = $1", [scope.userId]);
-  if (!rows[0]) return unavailable();
+  // E2 (T12) — หัวใบเสร็จจากข้อมูลร้าน (โลโก้ · ที่อยู่ · เบอร์ · เลขผู้เสียภาษี ถ้าร้านใส่ไว้)
+  const shop = await getShopProfile(scope.userId);
+  if (!shop) return unavailable();
 
   return NextResponse.json({
     data: {
-      shopName: rows[0].shop_name,
+      shopName: shop.shopName,
+      shopLogoUrl: shop.logoUrl,
+      shopAddress: shop.address,
+      shopPhone: shop.phone,
+      shopTaxId: shop.taxId,
       billNo: bill.billNo,
       createdAt: bill.createdAt,
       status: bill.status,

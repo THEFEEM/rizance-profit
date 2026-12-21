@@ -9,6 +9,8 @@ import { SubscriptionProfileSection } from "@/components/profile/SubscriptionPro
 import { ClearDataModal } from "@/components/settings/ClearDataModal";
 import { BoothMemberEditor } from "@/components/booth/BoothMemberEditor";
 import { ShopMemberEditor } from "@/components/shop/ShopMemberEditor";
+import { ShopProfileSection } from "@/components/profile/ShopProfileSection";
+import type { ShopProfile } from "@/lib/shop-profile-queries";
 import { UserAvatar } from "@/components/UserAvatar";
 import { apiFetch } from "@/lib/api-client";
 import { CONTACT_CHANNELS } from "@/lib/contact-channels";
@@ -34,6 +36,7 @@ export function ProfilePageContent({
   shopMembers = [],
   boothMembers = [],
   boothClosed = false,
+  shopProfile = null,
 }: {
   user: User;
   mode: "regular" | "booth" | "project" | "personal";
@@ -43,6 +46,8 @@ export function ProfilePageContent({
   shopMembers?: ShopMember[];
   boothMembers?: BoothMember[];
   boothClosed?: boolean;
+  /** E2 (T12) — มี = โหมดร้าน: แก้ชื่อร้านในส่วน "ข้อมูลร้าน" แทนหัวโปรไฟล์ */
+  shopProfile?: ShopProfile | null;
 }) {
   const router = useRouter();
   const [name, setName] = useState(user.shopName);
@@ -144,8 +149,8 @@ export function ProfilePageContent({
             </div>
           ) : (
             <div className="flex items-center justify-center gap-2">
-              <h1 className="text-lg font-medium text-rz-text">{name}</h1>
-              <button
+              <h1 className="text-lg font-medium text-rz-text">{shopProfile?.shopName ?? name}</h1>
+              {!shopProfile && <button
                 type="button"
                 onClick={() => {
                   setDraft(name);
@@ -155,7 +160,7 @@ export function ProfilePageContent({
                 aria-label="แก้ไขชื่อ"
               >
                 <Pencil className="h-4 w-4" strokeWidth={2} aria-hidden />
-              </button>
+              </button>}
             </div>
           )}
         </div>
@@ -172,14 +177,18 @@ export function ProfilePageContent({
       </div>
 
       <div className="mt-8 space-y-4">
+        {shopProfile && <ShopProfileSection initial={shopProfile} />}
+
         <section className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card">
           <h2 className="border-b-[0.5px] border-rz-border px-4 py-3 text-sm font-medium text-rz-text">
             บัญชีผู้ใช้
           </h2>
           <dl className="divide-y divide-rz-border text-sm">
             <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <dt className="text-rz-muted">ชื่อ</dt>
-              <dd className="truncate font-medium text-rz-text">{name}</dd>
+              <dt className="text-rz-muted">{shopProfile ? "ชื่อผู้ใช้" : "ชื่อ"}</dt>
+              <dd className="truncate font-medium text-rz-text">
+                {shopProfile ? user.displayName || "—" : name}
+              </dd>
             </div>
             <div className="flex items-center justify-between gap-3 px-4 py-3">
               <dt className="text-rz-muted">อีเมล</dt>

@@ -6,6 +6,7 @@ import { CONTEXT_COOKIE, resolveTodayContext } from "@/lib/context";
 import { listBoothMembers } from "@/lib/booth-queries";
 import { SHOW_PARTNERS_SECTION } from "@/lib/feature-flags";
 import { listShopMembers } from "@/lib/shop-member-queries";
+import { getShopProfile } from "@/lib/shop-profile-queries";
 import { ProfilePageContent } from "@/components/profile/ProfilePageContent";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +22,9 @@ export default async function ProfilePage() {
     SHOW_PARTNERS_SECTION && ctx.mode === "regular"
       ? await listShopMembers(user.id)
       : [];
+
+  // E2 (T12) — ข้อมูลร้าน (โหมดร้านเท่านั้น)
+  const shopProfile = ctx.mode === "regular" ? await getShopProfile(user.id) : null;
 
   const boothMembers =
     SHOW_PARTNERS_SECTION && ctx.mode === "booth"
@@ -46,6 +50,7 @@ export default async function ProfilePage() {
         shopMembers={shopMembers}
         boothMembers={boothMembers}
         boothClosed={boothClosed}
+        shopProfile={shopProfile}
       />
     </>
   );
