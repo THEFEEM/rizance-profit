@@ -39,10 +39,10 @@ function withdrawalLines(
   if (!w) return null;
   return (
     <div className="mt-1 space-y-0.5 text-xs text-rz-hint">
-      <p>ส่วนแบ่งสะสม {formatMoney(w.accumulatedShare, currency)}</p>
-      <p>ถอนแล้ว {formatMoney(w.withdrawn, currency)}</p>
+      <p>ส่วนแบ่งสะสม <span className="rz-money">{formatMoney(w.accumulatedShare, currency)}</span></p>
+      <p>ถอนแล้ว <span className="rz-money">{formatMoney(w.withdrawn, currency)}</span></p>
       <p className="font-medium text-rz-green">
-        เหลือถอนได้ {formatMoney(w.available, currency)}
+        เหลือถอนได้ <span className="rz-money">{formatMoney(w.available, currency)}</span>
       </p>
     </div>
   );
@@ -112,7 +112,7 @@ export function SplitProfitCard({
                     {showProfitSplit && withdrawalLines(s.memberId, shopWithdrawals, currency)}
                   </div>
                   <span className={`rz-tabular shrink-0 font-medium ${shareColor}`}>
-                    {formatMoney(displayAmount, currency)}
+                    <span className="rz-money">{formatMoney(displayAmount, currency)}</span>
                   </span>
                 </li>
               );
@@ -148,13 +148,13 @@ export function SplitProfitCard({
                   <span
                     className={`rz-tabular text-[15px] font-medium ${shareAmountColor(split.isLoss, split.poolShare.flooredShare)}`}
                   >
-                    {formatMoney(split.poolShare.flooredShare, currency)}
+                    <span className="rz-money">{formatMoney(split.poolShare.flooredShare, currency)}</span>
                   </span>
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-rz-hint">
                   <RoleBadge role="pool" label="กองกลาง" />
                   <span>
-                    ลงทุน {formatMoney(split.poolBudget, currency)} · {percents.pool}
+                    ลงทุน <span className="rz-money">{formatMoney(split.poolBudget, currency)}</span> · {percents.pool}
                   </span>
                 </div>
               </li>
@@ -178,30 +178,30 @@ export function SplitProfitCard({
                       <span className="truncate">{s.name}</span>
                     </span>
                     <span className={`rz-tabular text-[15px] font-medium ${shareColor}`}>
-                      {formatMoney(displayAmount, currency)}
+                      <span className="rz-money">{formatMoney(displayAmount, currency)}</span>
                     </span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-rz-hint">
                     <RoleBadge role={s.role} label={MEMBER_ROLE_LABELS[s.role]} />
                     {hasEquity && pct && (
                       <span>
-                        ลงทุน {formatMoney(s.investmentAmount, currency)} · {pct}
+                        ลงทุน <span className="rz-money">{formatMoney(s.investmentAmount, currency)}</span> · {pct}
                       </span>
                     )}
                     {showProfitSplit && moneySign(s.wageCost) > 0 && (
                       <span className="text-rz-red">
-                        + ค่าแรง {formatMoney(s.wageCost, currency)}
+                        + ค่าแรง <span className="rz-money">{formatMoney(s.wageCost, currency)}</span>
                       </span>
                     )}
                   </div>
                   {showProfitSplit && s.exactShare !== s.flooredShare && (
                     <p className="mt-1 text-xs text-rz-placeholder">
-                      ส่วนแบ่งแท้จริง {formatMoney(s.exactShare, currency)}
+                      ส่วนแบ่งแท้จริง <span className="rz-money">{formatMoney(s.exactShare, currency)}</span>
                     </p>
                   )}
                   {showProfitSplit && moneySign(s.advanceRepayment) > 0 && (
                     <p className="mt-1 text-xs text-rz-green">
-                      ได้คืนออกก่อน {formatMoney(s.advanceRepayment, currency)}
+                      ได้คืนออกก่อน <span className="rz-money">{formatMoney(s.advanceRepayment, currency)}</span>
                     </p>
                   )}
                   {showProfitSplit && s.eventDays !== null && s.eventDays > 0 && (

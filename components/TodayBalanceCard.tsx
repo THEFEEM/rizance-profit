@@ -1,4 +1,5 @@
 import { formatMoney, moneySign } from "@/lib/money";
+import { MoneyPrivacyToggle } from "@/components/MoneyPrivacy";
 
 function profitColor(amount: string): string {
   const sign = moneySign(amount);
@@ -53,7 +54,11 @@ export function TodayBalanceCard({
   return (
     <section className="px-4 pt-3">
       <div className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card px-[18px] py-[18px]">
-        <div>
+        <div className="relative">
+          {/* A8 (T9) — ซ่อนยอดในหน้าหลัก */}
+          <div className="absolute right-0 top-0">
+            <MoneyPrivacyToggle />
+          </div>
           <p className="text-[11px] text-rz-hint">{salesLabel}</p>
           <p className="rz-tabular mt-1 break-all text-[32px] font-medium leading-tight tracking-[-0.5px] text-rz-green">
             {formatMoney(totalSales, currency)}

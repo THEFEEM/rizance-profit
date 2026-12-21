@@ -11,6 +11,7 @@ import { computeShopOnHand } from "@/lib/shop-on-hand";
 import { shopMemberProfitWithdrawable } from "@/lib/shop-profit-withdrawable";
 import { shopSplitProfit } from "@/lib/shop-split";
 import { TodayBalanceCard } from "@/components/TodayBalanceCard";
+import { MoneyPrivacyScope } from "@/components/MoneyPrivacy";
 import { TodayStatCards } from "@/components/TodayStatCards";
 import { TodayCategoryMiniList } from "@/components/today/TodayCategoryMiniList";
 import { EntryList, type EntryRow } from "@/components/EntryList";
@@ -71,7 +72,8 @@ export async function RegularToday({ user }: { user: User }) {
   const hasEntries = entries.length > 0;
 
   return (
-    <>
+    // A8 (T9) — ยอดเงินทั้งหน้าซ่อนได้ด้วยปุ่มรูปตาบนการ์ดแรก
+    <MoneyPrivacyScope>
       <TodayBalanceCard
         totalSales={monthly.income}
         cumulativeProfit={monthly.profit}
@@ -132,6 +134,6 @@ export async function RegularToday({ user }: { user: User }) {
       </div>
 
       <ViewFullSummaryButton href="/summary" accent="green" className="mt-4 pb-2" />
-    </>
+    </MoneyPrivacyScope>
   );
 }

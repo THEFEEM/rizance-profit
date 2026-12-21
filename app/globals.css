@@ -14,7 +14,7 @@
   --rz-border: #243049;
   --rz-text: #e8edf5;
   --rz-muted: #9aa6b8;
-  --rz-hint: #7a8699;
+  --rz-hint: #8c98ab; /* F9 (T9) — เดิม #7a8699 ตัวหนังสือรอง 11px อ่านยากบนพื้นมืด · คอนทราสต์ ~6:1 */
   --rz-green: #4ade9e;
   --rz-red: #f87171;
   --rz-blue: #6bb6ff;
@@ -181,4 +181,10 @@ body {
 [data-context="project"] .rz-btn-primary:not(:disabled) {
   background-color: var(--rz-purple-bg);
   border-color: var(--rz-purple-border);
+}
+
+/* A8 (T9) — ซ่อนยอดเงินในหน้าหลัก (MoneyPrivacyScope) */
+[data-hide-money="1"] :is(.rz-tabular, .rz-money) {
+  filter: blur(7px);
+  user-select: none;
 }

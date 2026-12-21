@@ -118,19 +118,19 @@ export function ShopProfitWithdrawalCard({
                   <p className="text-sm font-medium text-rz-text">{m.name}</p>
                   <p className={`text-xs ${ROLE_STYLES[m.role].text}`}>
                     {SHOP_MEMBER_ROLE_LABELS[m.role]} · ลงทุน{" "}
-                    {formatMoney(m.investmentAmount, currency)}
+                    <span className="rz-money">{formatMoney(m.investmentAmount, currency)}</span>
                   </p>
                   <p className="mt-1 text-xs text-rz-hint">
-                    ส่วนแบ่งสะสม {formatMoney(m.accumulatedShare, currency)}
+                    ส่วนแบ่งสะสม <span className="rz-money">{formatMoney(m.accumulatedShare, currency)}</span>
                     {Number(m.withdrawn) > 0 && (
-                      <> · ถอนแล้ว {formatMoney(m.withdrawn, currency)}</>
+                      <> · ถอนแล้ว <span className="rz-money">{formatMoney(m.withdrawn, currency)}</span></>
                     )}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">
                   <p className="text-[10px] text-rz-hint">ถอนได้อีก</p>
                   <p className="rz-tabular text-sm font-medium text-rz-green">
-                    {formatMoney(m.available, currency)}
+                    <span className="rz-money">{formatMoney(m.available, currency)}</span>
                   </p>
                   <button
                     type="button"
@@ -185,7 +185,7 @@ export function ShopProfitWithdrawalCard({
                     </div>
                     <p className="rz-tabular mt-2 text-xs text-rz-hint">
                       {PAYMENT_METHOD_LABELS[paymentMethod]}คงเหลือ{" "}
-                      {formatMoney(selectedOnHand, currency)}
+                      <span className="rz-money">{formatMoney(selectedOnHand, currency)}</span>
                     </p>
                   </div>
                   <EntryField

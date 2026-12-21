@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import {
   ChatInputBar,
+  type ChatQuickAction,
   type ChatScanPayload,
 } from "@/components/chat/ChatInputBar";
 import { ChatMessage } from "@/components/chat/ChatMessage";
@@ -21,6 +22,23 @@ import {
 } from "@/lib/chat-types";
 import { personalExpenseLabel } from "@/lib/personal-categories";
 import { downscaleImage, generateThumbnail } from "@/lib/image-utils";
+
+/** C8 (T9) — ปุ่มลัด/ตัวอย่างของ Rizq โหมดร้าน (ตรงกับความสามารถที่มีจริง) */
+const SHOP_QUICK_ACTIONS: ChatQuickAction[] = [
+  { label: "สัปดาห์นี้อะไรขายดี", text: "สัปดาห์นี้อะไรขายดี ควรทำอะไรต่อ", mode: "send" },
+  { label: "วันนี้ขายได้เท่าไร", text: "วันนี้รายรับเท่าไร แยกเงินสดกับโอน", mode: "send" },
+  { label: "เงินเหลือเท่าไร", text: "ตอนนี้ร้านเหลือเงินเท่าไร", mode: "send" },
+  { label: "+ จดรายรับ", text: "ขายได้ ", mode: "prefill" },
+  { label: "− จดรายจ่าย", text: "จ่าย ", mode: "prefill" },
+  { label: "ใช้เงินร้านส่วนตัว", text: "เอาเงินร้านไปใช้ส่วนตัว ", mode: "prefill" },
+];
+const SHOP_PLACEHOLDERS = [
+  "พิมพ์ เช่น ขายได้ 3200 เงินสด 1200 โอน 2000",
+  "เช่น จ่ายค่าส่ง Flash 85",
+  "เช่น ซื้อน้ำแข็ง 40 เงินสด",
+  "เช่น สัปดาห์นี้อะไรขายดี ควรทำอะไรต่อ",
+  "เช่น เดือนนี้ค่าใช้จ่ายหมวดไหนเยอะสุด",
+];
 
 type ChatPostFailure = { ok: false; status: number; message: string; code?: string; retryable?: boolean };
 
@@ -590,6 +608,8 @@ export function ChatView({
           }}
           sending={sending}
           prefill={prefill}
+          quickActions={variant === "shop" ? SHOP_QUICK_ACTIONS : undefined}
+          placeholders={variant === "shop" ? SHOP_PLACEHOLDERS : undefined}
         />
       }
     >

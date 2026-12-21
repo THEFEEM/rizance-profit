@@ -11,6 +11,9 @@ export type ChatScanPayload = {
   caption?: string;
 };
 
+/** C8 (T9) — ปุ่มลัด: send = ส่งทันที · prefill = เติมข้อความให้พิมพ์ตัวเลขต่อ */
+export type ChatQuickAction = { label: string; text: string; mode: "send" | "prefill" };
+
 type PendingImage = {
   file: File;
   preview: string;
@@ -24,6 +27,8 @@ export function ChatInputBar({
   onScanError,
   sending = false,
   prefill,
+  quickActions,
+  placeholders,
 }: {
   onSend: (text: string) => void;
   onScan: (payload: ChatScanPayload) => void | Promise<void>;
@@ -32,6 +37,10 @@ export function ChatInputBar({
   sending?: boolean;
   /** C4 (T5) — เติมข้อความให้พิมพ์ต่อ (เช่นกด "แยก") · nonce ใหม่ = เติมใหม่ */
   prefill?: { text: string; nonce: number } | null;
+  /** C8 (T9) — ปุ่มลัดเหนือช่องพิมพ์ (โชว์ตอนช่องพิมพ์ว่าง) */
+  quickActions?: ChatQuickAction[];
+  /** C8 (T9) — ตัวอย่างในช่องพิมพ์ หมุนเปลี่ยนทุก 4 วินาที */
+  placeholders?: string[];
 }) {
   const [text, setText] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -40,6 +49,28 @@ export function ChatInputBar({
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLInputElement>(null);
+  const [placeholderIndex, setPlaceholderIndex] = useState(0);
+
+  useEffect(() => {
+    if (!placeholders || placeholders.length < 2) return;
+    const timer = window.setInterval(() => setPlaceholderIndex((i) => (i + 1) % placeholders.length), 4000);
+    return () => window.clearInterval(timer);
+  }, [placeholders]);
+
+  function runQuickAction(action: ChatQuickAction) {
+    if (busy) return;
+    if (action.mode === "send") {
+      onSend(action.text);
+      setText("");
+      return;
+    }
+    setText(action.text);
+    const el = textRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(action.text.length, action.text.length);
+    }
+  }
 
   useEffect(() => {
     if (!prefill) return;
@@ -121,6 +152,21 @@ export function ChatInputBar({
 
   return (
     <div className="border-t-[0.5px] border-rz-border bg-rz-bg">
+      {quickActions && quickActions.length > 0 && !pendingImage && text.trim() === "" ? (
+        <div className="flex gap-2 overflow-x-auto px-3 pt-2 [scrollbar-width:none]" role="group" aria-label="ปุ่มลัด Rizq">
+          {quickActions.map((a) => (
+            <button
+              key={a.label}
+              type="button"
+              disabled={busy}
+              onClick={() => runQuickAction(a)}
+              className="min-h-9 shrink-0 rounded-full border-[0.5px] border-rz-border bg-rz-card px-3 text-xs font-medium text-rz-text active:bg-rz-elevated disabled:opacity-50"
+            >
+              {a.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {pendingImage && (
         <div className="flex items-center gap-2 border-b-[0.5px] border-rz-border px-3 py-2">
           <img
@@ -163,7 +209,11 @@ export function ChatInputBar({
               }
             }}
             placeholder={
-              pendingImage ? "พิมพ์คำอธิบาย เช่น ค่าอาหาร" : "พิมพ์ เช่น ซื้อกาแฟ 100"
+              pendingImage
+                ? "พิมพ์คำอธิบาย เช่น ค่าอาหาร"
+                : placeholders?.length
+                  ? placeholders[placeholderIndex % placeholders.length]
+                  : "พิมพ์ เช่น ซื้อกาแฟ 100"
             }
             disabled={busy}
             className="flex-1 rounded-full border-[0.5px] border-rz-border bg-rz-card px-4 py-2.5 text-sm text-rz-text focus:outline-none disabled:opacity-50"
