@@ -105,6 +105,15 @@ export type CashExpenseLine = {
   createdAt: string;
 };
 
+/** B4 (T7) — รายรับเงินสดที่จดในแอปบัญชี/Rizq (ไม่ใช่บิล POS) ของวันนั้น */
+export type OtherCashIncomeLine = {
+  id: string;
+  note: string | null;
+  category: string;
+  amount: string;
+  createdAt: string;
+};
+
 export type CashMovementLine = {
   id: string;
   movementType: "cash_in" | "withdrawal" | "adjustment";
@@ -131,7 +140,15 @@ export type DailyCashView = {
    */
   cashSales: string | null;
   cashExpenses: string;
+  /** เติมเงินสดเข้าร้าน (cash_movements) — ปิดแล้ว = snapshot ซึ่งรวมรายรับเงินสดนอก POS ไว้ด้วย */
   cashIn: string;
+  /**
+   * B4 (T7) — รายรับเงินสดที่จดในแอปบัญชี/Rizq วันนี้ (ไม่ผูกบิล POS) → นับเข้าเงินสดที่ควรมี
+   * เดิมไม่นับ: จด "ขายได้ 3200 เงินสด 1200" ใน Rizq แล้วลิ้นชักขาด 1,200 ทั้งที่เงินอยู่ครบ
+   * null ระหว่างปิดตา (บอกยอดคาดได้เหมือน cashSales)
+   */
+  otherCashIncome: string | null;
+  otherIncomeLines: OtherCashIncomeLine[];
   withdrawals: string;
   expectedCash: string | null;
 
@@ -152,9 +169,18 @@ export type DailyCashView = {
   movementLines: CashMovementLine[];
 };
 
+/**
+ * B4 (T7) — รายรับเงินสดของวันที่ "ไม่ได้มาจาก POS" (จดในแอปบัญชี / Rizq)
+ * บิล POS นับแล้วใน cashSales → ตัดรายการที่ผูกบิลหรือผูกการจ่ายของบิลออก · รายการที่ยกเลิกไม่นับ
+ */
+const OTHER_CASH_INCOME_WHERE = `i.user_id = $1 AND i.entry_date = $2::date AND i.payment_method = 'cash'
+         AND i.voided_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM pos_bills b WHERE b.income_entry_id = i.id)
+         AND NOT EXISTS (SELECT 1 FROM pos_bill_payments p WHERE p.income_entry_id = i.id)`;
+
 /** ยอดสด ณ ตอนนี้ของวันหนึ่ง — ใช้ทั้งตอนแสดงและตอนปิด (ไม่มี calculator ที่สอง) */
 async function liveTotals(userId: string, date: string) {
-  const [sales, expenses, moves] = await Promise.all([
+  const [sales, expenses, moves, other] = await Promise.all([
     // ยอดขาย "เงินสด" — pattern เดียวกับ pos-summary (0051):
     //   บิลจ่ายผสม (split) เก็บส่วนเงินสดใน pos_bill_payments
     //   บิลปกติใช้ payment_method บนหัวบิล
@@ -188,14 +214,49 @@ async function liveTotals(userId: string, date: string) {
        GROUP BY movement_type`,
       [userId, date],
     ),
+    pool.query<{ v: string }>(
+      `SELECT COALESCE(SUM(i.amount), 0)::text AS v
+       FROM income_entries i
+       WHERE ${OTHER_CASH_INCOME_WHERE}`,
+      [userId, date],
+    ),
   ]);
   const byType = new Map(moves.rows.map((r) => [r.t, r.v]));
   return {
     cashSales: sales.rows[0].v,
     cashExpenses: expenses.rows[0].v,
     cashIn: byType.get("cash_in") ?? "0",
+    otherCashIncome: other.rows[0].v,
     withdrawals: byType.get("withdrawal") ?? "0",
   };
+}
+
+/** ยอดที่ควรมีในลิ้นชัก — สูตรเดียวที่ทุกจุดใช้ (view · นับ · ปิด) */
+function expectedCashCents(
+  opening: string,
+  live: { cashSales: string; cashExpenses: string; cashIn: string; otherCashIncome: string; withdrawals: string },
+): number {
+  return (
+    toCents(opening) +
+    toCents(live.cashSales) +
+    toCents(live.otherCashIncome) -
+    toCents(live.cashExpenses) +
+    toCents(live.cashIn) -
+    toCents(live.withdrawals)
+  );
+}
+
+async function otherIncomeLines(userId: string, date: string): Promise<OtherCashIncomeLine[]> {
+  const { rows } = await pool.query<{
+    id: string; note: string | null; category: string; amount: string; created_at: string;
+  }>(
+    `SELECT i.id, i.note, i.category, i.amount::text AS amount, i.created_at::text AS created_at
+     FROM income_entries i
+     WHERE ${OTHER_CASH_INCOME_WHERE}
+     ORDER BY i.created_at`,
+    [userId, date],
+  );
+  return rows.map((r) => ({ id: r.id, note: r.note, category: r.category, amount: r.amount, createdAt: r.created_at }));
 }
 
 /** เงินยกมาที่ระบบเสนอ = actual ของเช็คปิดล่าสุดก่อนวันนี้ − ถอนหลังปิด (ถ้ามี) */
@@ -288,10 +349,17 @@ const CHECK_COLS = `id, business_date::text AS business_date, status,
 
 /** view ของเช็คที่ "ปิดแล้ว" — ทุกตัวเลขจาก snapshot (รายการย่อยเป็นข้อมูลประกอบ) */
 async function completedView(userId: string, check: CheckRow): Promise<DailyCashView> {
-  const [lines, moves] = await Promise.all([
+  const [lines, moves, others] = await Promise.all([
     expenseLines(userId, check.business_date),
     movementLines(userId, check.business_date),
+    otherIncomeLines(userId, check.business_date),
   ]);
+  // snapshot เก่าไม่มีช่องแยก: cash_in ที่เก็บตอนปิด = เติมเงิน + รายรับเงินสดนอก POS (B4)
+  // แยกเพื่อแสดงผลเท่านั้น · ยอดคาด/ผลต่างใช้ snapshot เสมอ
+  const othersCents = others.reduce((s, l) => s + toCents(l.amount), 0);
+  const snapshotIn = toCents(check.cash_in ?? "0");
+  const movesIn = moves.filter((m) => m.movementType === "cash_in").reduce((s, m) => s + toCents(m.amount), 0);
+  const otherShown = Math.min(othersCents, Math.max(snapshotIn - movesIn, 0));
   return {
     businessDate: check.business_date,
     status: "completed",
@@ -301,7 +369,9 @@ async function completedView(userId: string, check: CheckRow): Promise<DailyCash
     suggestedOpening: null,
     cashSales: check.cash_sales ?? "0",
     cashExpenses: check.cash_expenses ?? "0",
-    cashIn: check.cash_in ?? "0",
+    cashIn: centsToDecimalString(snapshotIn - otherShown),
+    otherCashIncome: centsToDecimalString(otherShown),
+    otherIncomeLines: otherShown > 0 ? others : [],
     withdrawals: check.withdrawals ?? "0",
     expectedCash: check.expected_cash,
     blind: false,
@@ -334,24 +404,16 @@ export async function dailyCashViewForUser(userId: string): Promise<DailyCashVie
   // ── ปิดแล้ว: ทุกตัวเลขจาก snapshot — void ย้อนหลังไม่ทำให้รายงานขยับ ──
   if (check && check.status === "completed") return completedView(userId, check);
 
-  const [lines, moves] = await Promise.all([
+  const [lines, moves, others] = await Promise.all([
     expenseLines(userId, date),
     movementLines(userId, date),
+    otherIncomeLines(userId, date),
   ]);
 
   // ── ยังไม่ปิด: คำนวณสด ──
   const live = await liveTotals(userId, date);
   const opening = check?.opening_cash ?? null;
-  const expected =
-    opening == null
-      ? null
-      : centsToDecimalString(
-          toCents(opening) +
-            toCents(live.cashSales) -
-            toCents(live.cashExpenses) +
-            toCents(live.cashIn) -
-            toCents(live.withdrawals),
-        );
+  const expected = opening == null ? null : centsToDecimalString(expectedCashCents(opening, live));
 
   // A6 ปิดตา: ยังไม่ยืนยันยอดนับ → ไม่ส่งตัวเลขที่ใช้เดายอดควรมีออกไปเลย (ไม่ใช่แค่ซ่อนที่จอ)
   const counted = check?.counted_cash ?? null;
@@ -366,6 +428,8 @@ export async function dailyCashViewForUser(userId: string): Promise<DailyCashVie
     cashSales: blind ? null : live.cashSales,
     cashExpenses: live.cashExpenses,
     cashIn: live.cashIn,
+    otherCashIncome: blind ? null : live.otherCashIncome,
+    otherIncomeLines: blind ? [] : others,
     withdrawals: live.withdrawals,
     expectedCash: blind ? null : expected,
     blind,
@@ -534,12 +598,7 @@ export async function countCashForUser(
 
     // audit: บันทึกยอดคาด ณ วินาทีนับไว้ด้วย (เจ้าของเห็นใน log · คนนับไม่เห็นก่อนนับ)
     const live = await liveTotals(userId, date);
-    const expectedCents =
-      toCents(checks[0].opening_cash) +
-      toCents(live.cashSales) -
-      toCents(live.cashExpenses) +
-      toCents(live.cashIn) -
-      toCents(live.withdrawals);
+    const expectedCents = expectedCashCents(checks[0].opening_cash, live);
     await client.query(
       `INSERT INTO hr_audit_logs (user_id, actor, employee_id, action, detail)
        VALUES ($1, $2, $3, 'cash_counted', $4)`,
@@ -593,12 +652,7 @@ export async function completeCashCheckForUser(
 
     // ★ ตัวเลขทุกตัวคำนวณสดฝั่ง server ณ วินาทีปิด — ไม่รับจาก client
     const live = await liveTotals(userId, date);
-    const expectedCents =
-      toCents(checks[0].opening_cash) +
-      toCents(live.cashSales) -
-      toCents(live.cashExpenses) +
-      toCents(live.cashIn) -
-      toCents(live.withdrawals);
+    const expectedCents = expectedCashCents(checks[0].opening_cash, live);
     // A6: ยืนยันยอดนับไว้แล้ว → ใช้ยอดที่ล็อก · ส่งมาไม่ตรง = ปฏิเสธ (กันแก้ยอดหลังเห็นผลต่าง)
     //     ยังไม่ count (client รุ่นเก่า) → ถือว่าส่งยอดนับมาพร้อมปิด เหมือนเดิม
     const lockedCents = checks[0].counted_cash != null ? toCents(checks[0].counted_cash) : null;
@@ -624,7 +678,9 @@ export async function completeCashCheckForUser(
         checks[0].id,
         live.cashSales,
         live.cashExpenses,
-        live.cashIn,
+        // B4 — ไม่มีคอลัมน์แยก (ไม่เพิ่ม migration): เก็บรายรับเงินสดนอก POS รวมใน cash_in
+        //      completedView แยกกลับเพื่อแสดงผล · expected_cash/difference ถูกต้องครบ
+        centsToDecimalString(toCents(live.cashIn) + toCents(live.otherCashIncome)),
         live.withdrawals,
         centsToDecimalString(expectedCents),
         centsToDecimalString(actualCents),
@@ -837,6 +893,9 @@ export function buildCashReport(view: DailyCashView, shopName: string): string {
   }
 
   lines.push("", `💰 ยอดขายเงินสดวันนี้: ${B(view.cashSales)}`);
+  if (Number(view.otherCashIncome ?? 0) > 0) {
+    lines.push(`📝 รายรับเงินสดที่จดในแอปบัญชี/Rizq: ${B(view.otherCashIncome)}`);
+  }
 
   for (const mv of view.movementLines) {
     lines.push(
