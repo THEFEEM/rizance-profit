@@ -66,7 +66,7 @@ export function ruleTips(d: SalesInsights): { key: string | null; text: string }
   const tips: { key: string | null; text: string }[] = [];
   const top = d.topBySales[0];
   if (top) {
-    tips.push({ key: top.name, text: `${top.name} ทำยอด ${baht(top.sales)} (${top.salesSharePct}% ของยอดขาย) ตั้งเป็นเมนูแนะนำหน้าร้าน และเช็กวัตถุดิบไม่ให้ขาดครับ` });
+    tips.push({ key: top.name, text: `${top.name} ทำยอด ${baht(top.sales)} (${top.salesSharePct}% ของยอดขาย) ตั้งเป็นสินค้าแนะนำหน้าร้าน และเช็กของในสต็อกไม่ให้ขาดครับ` });
   }
   if (d.peakHour && d.hourly.length > 1) {
     tips.push({ key: d.peakHour.label.slice(0, 5), text: `ช่วง ${d.peakHour.label} ขายได้ ${baht(d.peakHour.sales)} (${d.peakHour.sharePct}%) เตรียมของและคนให้พร้อมก่อนถึงช่วงนี้ครับ` });
@@ -82,7 +82,7 @@ export function ruleTips(d: SalesInsights): { key: string | null; text: string }
     tips.push({ key: "ส่วนลด", text: `ส่วนลดรวม ${baht(d.discount.total)} ใน ${d.discount.bills} บิล ดูว่าโปรไหนดึงยอดได้จริงก่อนจัดรอบต่อไปครับ` });
   }
   if (d.bills > 0) {
-    tips.push({ key: "ต่อบิล", text: `ยอดเฉลี่ย ${baht(d.avgBill)} ต่อบิล ลองชวนลูกค้าเพิ่มเครื่องดื่มหรือของทานเล่นเพื่อดันยอดต่อบิลครับ` });
+    tips.push({ key: "ต่อบิล", text: `ยอดเฉลี่ย ${baht(d.avgBill)} ต่อบิล ลองชวนลูกค้าซื้อของชิ้นเล็กเพิ่มตอนจ่ายเงิน เพื่อดันยอดต่อบิลครับ` });
   }
   return tips;
 }
