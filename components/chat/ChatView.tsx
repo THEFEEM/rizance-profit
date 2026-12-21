@@ -25,6 +25,8 @@ import { downscaleImage, generateThumbnail } from "@/lib/image-utils";
 
 /** C8 (T9) — ปุ่มลัด/ตัวอย่างของ Rizq โหมดร้าน (ตรงกับความสามารถที่มีจริง) */
 const SHOP_QUICK_ACTIONS: ChatQuickAction[] = [
+  { label: "☀️ สรุปเช้า", mode: "brief", brief: "morning" },
+  { label: "🌙 สรุปปิดร้าน", mode: "brief", brief: "closing" },
   { label: "สัปดาห์นี้อะไรขายดี", text: "สัปดาห์นี้อะไรขายดี ควรทำอะไรต่อ", mode: "send" },
   { label: "วันนี้ขายได้เท่าไร", text: "วันนี้รายรับเท่าไร แยกเงินสดกับโอน", mode: "send" },
   { label: "เงินเหลือเท่าไร", text: "ตอนนี้ร้านเหลือเงินเท่าไร", mode: "send" },
@@ -563,6 +565,26 @@ export function ChatView({
     throw new Error(res.ok ? "บันทึกไม่สำเร็จ" : res.message);
   }
 
+  /** C10 (T11) — สรุปเช้า / สรุปปิดร้าน (ไม่ผ่าน AI ไม่หักเครดิต) */
+  async function handleBrief(kind: "morning" | "closing") {
+    if (sending) return;
+    setSending(true);
+    setError(null);
+    setFailure(null);
+    setMessages((prev) => [...prev, makeLoadingMessage("กำลังสรุป...")]);
+    const res = await apiFetch<{ userMessage: ChatMessageRow; messages: ChatMessageRow[] }>(
+      `${apiBase}/brief`,
+      { method: "POST", body: JSON.stringify({ kind }) },
+    );
+    setMessages((prev) =>
+      res.ok && res.data
+        ? [...withoutTempMessages(prev), res.data.userMessage, ...res.data.messages]
+        : withoutTempMessages(prev),
+    );
+    if (!res.ok) setError(res.message);
+    setSending(false);
+  }
+
   /** C7 (T10) — ปุ่ม "ถูกต้อง" */
   async function handleConfirmEntry(messageId: string) {
     const res = await apiFetch<{ ok: true }>(`${apiBase}/${messageId}/confirm-entry`, {
@@ -653,6 +675,7 @@ export function ChatView({
           prefill={prefill}
           quickActions={variant === "shop" ? SHOP_QUICK_ACTIONS : undefined}
           placeholders={variant === "shop" ? SHOP_PLACEHOLDERS : undefined}
+          onBrief={variant === "shop" ? (kind) => void handleBrief(kind) : undefined}
         />
       }
     >

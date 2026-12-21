@@ -12,7 +12,10 @@ export type ChatScanPayload = {
 };
 
 /** C8 (T9) — ปุ่มลัด: send = ส่งทันที · prefill = เติมข้อความให้พิมพ์ตัวเลขต่อ */
-export type ChatQuickAction = { label: string; text: string; mode: "send" | "prefill" };
+export type ChatQuickAction =
+  | { label: string; text: string; mode: "send" | "prefill" }
+  /** C10 (T11) — สรุปเช้า/ปิดร้าน: ตัวเลขจาก code ไม่ผ่าน AI */
+  | { label: string; mode: "brief"; brief: "morning" | "closing" };
 
 type PendingImage = {
   file: File;
@@ -29,6 +32,7 @@ export function ChatInputBar({
   prefill,
   quickActions,
   placeholders,
+  onBrief,
 }: {
   onSend: (text: string) => void;
   onScan: (payload: ChatScanPayload) => void | Promise<void>;
@@ -41,6 +45,7 @@ export function ChatInputBar({
   quickActions?: ChatQuickAction[];
   /** C8 (T9) — ตัวอย่างในช่องพิมพ์ หมุนเปลี่ยนทุก 4 วินาที */
   placeholders?: string[];
+  onBrief?: (kind: "morning" | "closing") => void;
 }) {
   const [text, setText] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -59,6 +64,10 @@ export function ChatInputBar({
 
   function runQuickAction(action: ChatQuickAction) {
     if (busy) return;
+    if (action.mode === "brief") {
+      onBrief?.(action.brief);
+      return;
+    }
     if (action.mode === "send") {
       onSend(action.text);
       setText("");
