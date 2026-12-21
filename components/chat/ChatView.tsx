@@ -563,6 +563,49 @@ export function ChatView({
     throw new Error(res.ok ? "บันทึกไม่สำเร็จ" : res.message);
   }
 
+  /** C7 (T10) — ปุ่ม "ถูกต้อง" */
+  async function handleConfirmEntry(messageId: string) {
+    const res = await apiFetch<{ ok: true }>(`${apiBase}/${messageId}/confirm-entry`, {
+      method: "POST",
+    });
+    if (res.ok) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId && m.cardData && !isReceiptSplitCard(m.cardData) && !("cardType" in m.cardData)
+            ? { ...m, cardData: { ...m.cardData, confirmed: true } }
+            : m,
+        ),
+      );
+      return;
+    }
+    setError(res.message);
+    throw new Error(res.message);
+  }
+
+  /** C7 (T10) — แผง "แก้": จำนวนเงิน + รายละเอียด */
+  async function handleUpdateEntryDetails(
+    messageId: string,
+    details: { amount: string; note: string | null },
+  ) {
+    const res = await apiFetch<{ ok: true; amount: string; note: string | null }>(
+      `${apiBase}/${messageId}/update-entry`,
+      { method: "PATCH", body: JSON.stringify(details) },
+    );
+    if (res.ok && res.data) {
+      const { amount, note } = res.data;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId && m.cardData && !isReceiptSplitCard(m.cardData) && !("cardType" in m.cardData)
+            ? { ...m, cardData: { ...m.cardData, amount, note } }
+            : m,
+        ),
+      );
+      router.refresh();
+      return;
+    }
+    throw new Error(res.ok ? "บันทึกไม่สำเร็จ" : res.message);
+  }
+
   async function handleDelete(messageId: string) {
     const target = messages.find((m) => m.id === messageId);
     const isReceipt =
@@ -657,6 +700,8 @@ export function ChatView({
             onChoosePayment={variant === "shop" ? handleChoosePayment : undefined}
             onChooseScope={variant === "shop" ? handleChooseScope : undefined}
             onConfirmOwner={variant === "shop" ? handleConfirmOwner : undefined}
+            onConfirmEntry={variant === "shop" ? handleConfirmEntry : undefined}
+            onUpdateEntryDetails={variant === "shop" ? handleUpdateEntryDetails : undefined}
             variant={variant}
           />
         ))}

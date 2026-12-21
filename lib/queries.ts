@@ -381,6 +381,26 @@ export async function updateIncomePaymentMethod(
   return false;
 }
 
+/**
+ * C7 (T10) — แก้จำนวนเงิน/รายละเอียดจากการ์ด Rizq · amount เป็นสตริงทศนิยมที่ตรวจแล้ว (ไม่ผ่าน float)
+ * รายการที่ผูกกับบิล POS แก้ไม่ได้ (throw PosLinkedEntryError เหมือนลบ)
+ */
+export async function updateIncomeAmountNote(
+  userId: string,
+  id: string,
+  amount: string,
+  note: string | null,
+): Promise<boolean> {
+  const { rowCount } = await query(
+    `UPDATE income_entries SET amount = $3::numeric, note = $4
+     WHERE id = $1 AND user_id = $2 AND voided_at IS NULL AND ${NOT_POS_LINKED}`,
+    [id, userId, amount, note],
+  );
+  if ((rowCount ?? 0) > 0) return true;
+  await assertNotPosLinked(userId, id);
+  return false;
+}
+
 // ---- expense --------------------------------------------------------------
 
 export async function createExpense(userId: string, input: ExpenseInput): Promise<Expense> {
@@ -484,6 +504,21 @@ export async function deleteExpense(userId: string, id: string): Promise<boolean
   const { rowCount } = await query(
     `DELETE FROM expense_entries WHERE id = $1 AND user_id = $2`,
     [id, userId],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** C7 (T10) — ดู updateIncomeAmountNote */
+export async function updateExpenseAmountNote(
+  userId: string,
+  id: string,
+  amount: string,
+  note: string | null,
+): Promise<boolean> {
+  const { rowCount } = await query(
+    `UPDATE expense_entries SET amount = $3::numeric, note = $4
+     WHERE id = $1 AND user_id = $2`,
+    [id, userId, amount, note],
   );
   return (rowCount ?? 0) > 0;
 }

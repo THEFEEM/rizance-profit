@@ -142,6 +142,7 @@ function parseCardData(raw: unknown): ChatCardData | null {
     note: typeof record.note === "string" ? record.note : null,
     entryDate: record.entryDate,
     confidence: record.confidence,
+    ...(record.confirmed === true ? { confirmed: true } : {}),
   };
 }
 

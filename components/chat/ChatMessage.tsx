@@ -27,6 +27,8 @@ export function ChatMessage({
   onChoosePayment,
   onChooseScope,
   onConfirmOwner,
+  onConfirmEntry,
+  onUpdateEntryDetails,
   variant = "shop",
 }: {
   message: ChatMessageRow;
@@ -56,6 +58,12 @@ export function ChatMessage({
   onConfirmOwner?: (
     messageId: string,
     input: { memberId: string; paymentMethod: "cash" | "transfer" } | { cancel: true },
+  ) => Promise<void>;
+  /** C7 (T10) — การ์ดยืนยัน ถูกต้อง / แก้ / ยกเลิก */
+  onConfirmEntry?: (messageId: string) => Promise<void>;
+  onUpdateEntryDetails?: (
+    messageId: string,
+    details: { amount: string; note: string | null },
   ) => Promise<void>;
   variant?: "shop" | "personal" | "booth";
 }) {
@@ -141,6 +149,8 @@ export function ChatMessage({
               variant === "shop" || variant === "booth" ? onPaymentMethodChange : undefined
             }
             onKindChange={variant === "shop" || variant === "booth" ? onKindChange : undefined}
+            onConfirm={variant === "shop" ? onConfirmEntry : undefined}
+            onUpdateDetails={variant === "shop" ? onUpdateEntryDetails : undefined}
             variant={variant}
             currency={currency}
           />

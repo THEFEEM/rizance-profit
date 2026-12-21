@@ -7,6 +7,8 @@ export type ChatCardData = {
   note: string | null;
   entryDate: string;
   confidence: "low" | "medium" | "high";
+  /** C7 (T10) — ผู้ใช้กด "ถูกต้อง" แล้ว (การ์ดพับเหลือสรุป) */
+  confirmed?: boolean;
 };
 
 export type ReceiptLineItem = {
