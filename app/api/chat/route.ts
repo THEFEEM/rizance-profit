@@ -6,7 +6,9 @@ import {
   listChatMessages,
   type ChatCardData,
 } from "@/lib/chat-queries";
-import type { ChatPaymentChoiceCardData } from "@/lib/chat-types";
+import type { ChatOwnerChoiceCardData, ChatPaymentChoiceCardData, ChatScopeChoiceCardData } from "@/lib/chat-types";
+import type { OwnerTxParsed } from "@/lib/ai-chat";
+import { listShopMembers } from "@/lib/shop-member-queries";
 import { formatMoney } from "@/lib/money";
 import {
   normalizeExpenseCategory,
@@ -68,6 +70,69 @@ async function askPaymentMethod(userId: string, parsed: ParsedEntry & { kind: "i
   return insertChatMessage(userId, { role: "assistant", content: question, cardData });
 }
 
+/**
+ * C9 (T8) — เงินเจ้าของ/หุ้นส่วน: ไม่บันทึกทันที ส่งการ์ดให้เลือกหุ้นส่วน/วิธีจ่าย แล้วกดยืนยัน
+ * (บันทึกผ่าน "ลงทุน" / "ถอนกำไร" ของระบบหุ้นส่วนเดิม ใน request แยก — ไม่ซ้อน transaction เครดิต AI)
+ */
+async function askOwnerTx(userId: string, owner: OwnerTxParsed) {
+  const members = await listShopMembers(userId);
+  if (members.length === 0) {
+    return replyAssistant(
+      userId,
+      owner.direction === "withdraw"
+        ? "เงินที่เอาไปใช้ส่วนตัวไม่ใช่รายจ่ายของร้านครับ แต่ร้านนี้ยังไม่มีรายชื่อหุ้นส่วน/เจ้าของ เลยยังบันทึกเป็นการถอนไม่ได้ เพิ่มชื่อตัวเองที่ ตั้งค่า › หุ้นส่วน ก่อน แล้วพิมพ์ใหม่ได้เลยครับ"
+        : "เงินที่เอามาลงทุนไม่ใช่รายรับของร้านครับ แต่ร้านนี้ยังไม่มีรายชื่อหุ้นส่วน/เจ้าของ เพิ่มชื่อตัวเองที่ ตั้งค่า › หุ้นส่วน ก่อน แล้วพิมพ์ใหม่ได้เลยครับ",
+    );
+  }
+  const wanted = owner.memberName?.toLowerCase();
+  const matched = wanted ? members.filter((m) => m.name.toLowerCase().includes(wanted) || wanted.includes(m.name.toLowerCase())) : [];
+  const memberId = matched.length === 1 ? matched[0].id : members.length === 1 ? members[0].id : null;
+  const amount = owner.amount.toFixed(2);
+  const question =
+    owner.direction === "withdraw"
+      ? `เอาเงินร้าน ${formatMoney(amount)} ไปใช้ส่วนตัว — บันทึกเป็น "ถอนกำไร" ของหุ้นส่วน ไม่ใช่รายจ่ายร้าน ยืนยันไหมครับ?`
+      : `ลงทุนเพิ่ม ${formatMoney(amount)} — บันทึกเป็น "เงินลงทุน" ของหุ้นส่วน ไม่ใช่รายรับร้าน ยืนยันไหมครับ?`;
+  const cardData: ChatOwnerChoiceCardData = {
+    cardType: "owner_choice",
+    status: "pending",
+    question,
+    pending: {
+      direction: owner.direction,
+      amount,
+      note: owner.note,
+      entryDate: owner.entryDate ?? today(),
+      paymentMethod: owner.paymentMethod,
+      memberId,
+    },
+    members: members.map((m) => ({ id: m.id, name: m.name })),
+  };
+  return insertChatMessage(userId, { role: "assistant", content: question, cardData });
+}
+
+/** C9 (T8) — รายจ่ายที่ฟังเหมือนของส่วนตัว → ถาม "ของร้านหรือส่วนตัว" ก่อนจด */
+async function askScope(userId: string, parsed: ParsedEntry & { amount: number }, sourceText: string) {
+  const category = normalizeExpenseCategory(parsed.category, "expense_misc");
+  const amount = parsed.amount.toFixed(2);
+  const what = parsed.note?.trim() || categoryLabelOf("expense", category);
+  const question = `${what} ${formatMoney(amount)} เป็นค่าใช้จ่ายของร้าน หรือใช้ส่วนตัวครับ?`;
+  const cardData: ChatScopeChoiceCardData = {
+    cardType: "scope_choice",
+    status: "pending",
+    question,
+    pending: {
+      amount,
+      category,
+      categoryLabel: categoryLabelOf("expense", category),
+      note: parsed.note,
+      entryDate: parsed.entryDate ?? today(),
+      paymentMethod: parsed.paymentMethod,
+      confidence: parsed.confidence,
+    },
+    sourceText,
+  };
+  return insertChatMessage(userId, { role: "assistant", content: question, cardData });
+}
+
 async function recordEntry(
   userId: string,
   parsed: ParsedEntry,
@@ -85,6 +150,10 @@ async function recordEntry(
       userId,
       "ไม่แน่ใจว่าจะบันทึกอะไรครับ ลองพิมพ์ให้ชัด เช่น 'ซื้อกาแฟ 100'",
     );
+  }
+
+  if (parsed.kind === "expense" && parsed.maybePersonal) {
+    return askScope(userId, { ...parsed, amount: parsed.amount }, sourceText);
   }
 
   if (parsed.paymentMethod == null) {
@@ -200,6 +269,9 @@ export async function POST(req: NextRequest) {
         for (const entry of action.entries) messages.push(await recordEntry(user.id, entry, trimmed));
         return NextResponse.json({ data: { userMessage, messages } });
       }
+
+      case "owner":
+        return respond(askOwnerTx(user.id, action.owner));
 
       case "insights": {
         // C1 · ตัวเลขจาก POS (ตรงกับหน้าสรุปยอด) + คำแนะนำ 3 ข้อที่อ้างตัวเลขจริง

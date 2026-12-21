@@ -24,6 +24,18 @@ export type ParsedEntry = {
   error?: boolean;
   /** C2 · ยอดรวมที่ผู้ใช้บอก เมื่อแยกเป็นหลายรายการ (เช่น ขายได้ 3200 → เงินสด 1200 + โอน 2000) */
   splitTotal?: number | null;
+  /** C9 (T8) — รายจ่ายที่ฟังเหมือนของใช้ส่วนตัว (ข้าวกินเอง ค่าโทรศัพท์ส่วนตัว) → ถามก่อนจด */
+  maybePersonal?: boolean;
+};
+
+/** C9 (T8) — เงินเจ้าของ/หุ้นส่วน (ไม่ใช่รายรับ-รายจ่ายร้าน) */
+export type OwnerTxParsed = {
+  direction: "withdraw" | "invest";
+  amount: number;
+  paymentMethod: "cash" | "transfer" | null;
+  memberName: string | null;
+  note: string | null;
+  entryDate: string | null;
 };
 
 export type RizqAction =
@@ -31,6 +43,7 @@ export type RizqAction =
   | { type: "records"; entries: ParsedEntry[] }
   | { type: "query"; period: string; metric: string }
   | { type: "insights"; period: InsightPeriod }
+  | { type: "owner"; owner: OwnerTxParsed }
   | { type: "reply"; reply: string }
   | { type: "error"; reply: string; failure?: AiUnavailableError };
 
@@ -107,6 +120,21 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedEntry {
       typeof out.split_total === "number" && Number.isFinite(out.split_total) && out.split_total > 0
         ? out.split_total
         : null,
+    maybePersonal: out.maybe_personal === true,
+  };
+}
+
+function parseOwnerArgs(out: Record<string, unknown>): OwnerTxParsed | null {
+  const direction = out.direction === "withdraw" || out.direction === "invest" ? out.direction : null;
+  const amount = typeof out.amount === "number" && Number.isFinite(out.amount) && out.amount > 0 ? out.amount : null;
+  if (!direction || amount == null) return null;
+  return {
+    direction,
+    amount,
+    paymentMethod: out.payment_method === "cash" || out.payment_method === "transfer" ? out.payment_method : null,
+    memberName: typeof out.member_name === "string" && out.member_name.trim() ? out.member_name.trim() : null,
+    note: typeof out.note === "string" && out.note.trim() ? out.note.trim() : null,
+    entryDate: isValidDateString(out.entry_date) ? fixThaiYear(out.entry_date) : null,
   };
 }
 
@@ -234,6 +262,11 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
               type: "string",
               enum: ["low", "medium", "high"],
             },
+            maybe_personal: {
+              type: "boolean",
+              description:
+                "true เมื่อเป็นรายจ่ายที่มักเป็นของใช้ส่วนตัวและผู้ใช้ไม่ได้บอกว่าเป็นของร้าน เช่น ข้าวกินเอง ค่าโทรศัพท์ เสื้อผ้า ค่าน้ำมันรถ ค่าเทอมลูก",
+            },
             split_total: {
               type: ["number", "null"],
               description:
@@ -246,6 +279,27 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
             },
           },
           required: ["kind", "amount", "confidence"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "record_owner_transaction",
+        description:
+          "เงินของเจ้าของ/หุ้นส่วนเข้า-ออกร้าน (ไม่ใช่รายรับหรือรายจ่ายของร้าน): withdraw = เอาเงินร้านไปใช้ส่วนตัว/เบิก/ถอนเงิน · invest = เอาเงินส่วนตัวมาลงทุน/เติมทุนให้ร้าน",
+        parameters: {
+          type: "object",
+          properties: {
+            direction: { type: "string", enum: ["withdraw", "invest"] },
+            amount: { type: "number", description: "จำนวนเงินตัวเลขล้วน" },
+            payment_method: { type: ["string", "null"], enum: ["cash", "transfer", null] },
+            member_name: { type: ["string", "null"], description: "ชื่อหุ้นส่วนถ้าผู้ใช้บอก ไม่บอกใส่ null" },
+            note: { type: ["string", "null"] },
+            entry_date: { type: ["string", "null"], description: `วันที่ YYYY-MM-DD ค.ศ. (วันนี้=${todayDate})` },
+          },
+          required: ["direction", "amount"],
           additionalProperties: false,
         },
       },
@@ -309,6 +363,14 @@ export const RIZQ_SPLIT_PROMPT =
   "- 'ซื้อน้ำแข็ง 40 ไข่ 120' → 2 ครั้ง (expense 40, expense 120) split_total=null\n" +
   "- ห้ามแก้ตัวเลขให้บวกกันลงตัวเอง ใส่ตามที่ผู้ใช้พิมพ์\n";
 
+/** C9 · เงินเจ้าของไม่ใช่รายรับ-รายจ่ายร้าน */
+export const RIZQ_OWNER_PROMPT =
+  "เงินเจ้าของ/หุ้นส่วน → record_owner_transaction (ห้ามจดเป็น record_entry):\n" +
+  "- 'เอาเงินร้านไปใช้ส่วนตัว 500', 'เบิกเงินร้าน 1000', 'ถอนเงินไปใช้', 'เอาเงินร้านจ่ายค่าเทอมลูก' → withdraw\n" +
+  "- 'ลงทุนเพิ่ม 5000', 'เติมทุนร้าน', 'เอาเงินตัวเองมาใส่ร้าน', 'แม่ให้เงินมาลงร้าน' → invest\n" +
+  "- รายจ่ายที่มักเป็นของใช้ส่วนตัวแต่ไม่ได้บอกว่าของร้าน (เช่น 'ซื้อข้าวกิน 60', 'ค่าโทรศัพท์ 399') → record_entry พร้อม maybe_personal=true ระบบจะถามเอง\n" +
+  "- ของที่ชัดว่าใช้ในร้าน (วัตถุดิบ ค่าเช่าร้าน ค่าแรงลูกจ้าง) → maybe_personal=false\n";
+
 /** C4 · ห้ามเดาวิธีจ่าย — ไม่บอก = null แล้วระบบถามกลับด้วยปุ่ม */
 export const RIZQ_PAYMENT_PROMPT =
   "payment_method: ใส่เฉพาะเมื่อผู้ใช้บอก ('เงินสด', 'สด', 'cash' → cash · 'โอน', 'พร้อมเพย์', 'สแกน', 'QR', 'ผ่านแอปธนาคาร' → transfer) " +
@@ -337,6 +399,7 @@ function buildPrompt(todayDate: string): string {
     "สำหรับ record_entry: ถ้าผู้ใช้ระบุหมวดหมู่มาด้วย เช่น 'ค่าไฟ 850 สาธารณูปโภค' หรือ 'กาแฟ 100 วัตถุดิบ' ให้ใช้หมวดที่ผู้ใช้ระบุ (map เป็น key ที่ตรง)\n" +
     RIZQ_SPLIT_PROMPT +
     RIZQ_PAYMENT_PROMPT +
+    RIZQ_OWNER_PROMPT +
     RIZQ_CATEGORY_EXAMPLES +
     RIZQ_TONE_PROMPT +
     THAI_BE_DATE_PROMPT
@@ -409,6 +472,21 @@ export async function parseUserMessage(
         return { type: "query", period, metric };
       }
 
+      const ownerCalls = periodFollowUp
+        ? []
+        : functionCalls.filter((call) => call.function.name === "record_owner_transaction");
+      if (ownerCalls.length > 0) {
+        if (ownerCalls.length > 1 || functionCalls.some((c) => c.function.name === "record_entry")) {
+          return {
+            type: "reply",
+            reply: "ข้อความนี้มีทั้งเงินร้านและเงินส่วนตัวครับ ส่งแยกทีละข้อความ เช่น 'เอาเงินร้านไปใช้ส่วนตัว 500' จะจดได้ถูกต้องกว่า",
+          };
+        }
+        const owner = parseOwnerArgs(parseToolArgs(ownerCalls[0].function.arguments));
+        if (!owner) return { type: "reply", reply: "ไม่แน่ใจจำนวนเงินครับ ลองพิมพ์ใหม่ เช่น 'เอาเงินร้านไปใช้ส่วนตัว 500'" };
+        return { type: "owner", owner };
+      }
+
       const recordCalls = periodFollowUp
         ? []
         : functionCalls.filter((call) => call.function.name === "record_entry");
@@ -456,6 +534,7 @@ export async function parseTextEntry(
       return action.entries[0];
     case "query":
     case "insights":
+    case "owner":
       return emptyParsed("", false);
   }
 }

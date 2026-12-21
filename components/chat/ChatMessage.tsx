@@ -1,4 +1,14 @@
-import { isPaymentChoiceCard, isReceiptSplitCard, type ChatCardData, type ChatMessageRow, type ReceiptItemChanges } from "@/lib/chat-types";
+import {
+  isOwnerChoiceCard,
+  isOwnerTxCard,
+  isPaymentChoiceCard,
+  isReceiptSplitCard,
+  isScopeChoiceCard,
+  type ChatCardData,
+  type ChatMessageRow,
+  type ReceiptItemChanges,
+} from "@/lib/chat-types";
+import { ChatOwnerChoiceCard, ChatOwnerTxCard, ChatScopeChoiceCard } from "@/components/chat/ChatOwnerCards";
 import { ChatPaymentChoiceCard } from "@/components/chat/ChatPaymentChoiceCard";
 import { ChatEntryCard } from "@/components/chat/ChatEntryCard";
 import { ChatReceiptCard } from "@/components/chat/ChatReceiptCard";
@@ -15,6 +25,8 @@ export function ChatMessage({
   onKindChange,
   onReceiptMetaChange,
   onChoosePayment,
+  onChooseScope,
+  onConfirmOwner,
   variant = "shop",
 }: {
   message: ChatMessageRow;
@@ -39,6 +51,12 @@ export function ChatMessage({
   ) => Promise<void>;
   /** C4 (T5) — ปุ่มเงินสด/โอน/แยก บนการ์ดถามกลับ */
   onChoosePayment?: (messageId: string, method: "cash" | "transfer" | "split") => Promise<void>;
+  /** C9 (T8) */
+  onChooseScope?: (messageId: string, scope: "shop" | "personal") => Promise<void>;
+  onConfirmOwner?: (
+    messageId: string,
+    input: { memberId: string; paymentMethod: "cash" | "transfer" } | { cancel: true },
+  ) => Promise<void>;
   variant?: "shop" | "personal" | "booth";
 }) {
   if (message.role === "user") {
@@ -76,7 +94,25 @@ export function ChatMessage({
           </div>
         </div>
       ) : message.cardData ? (
-        isPaymentChoiceCard(message.cardData) ? (
+        isOwnerTxCard(message.cardData) ? (
+          <ChatOwnerTxCard card={message.cardData} />
+        ) : isOwnerChoiceCard(message.cardData) ? (
+          onConfirmOwner ? (
+            <ChatOwnerChoiceCard messageId={message.id} card={message.cardData} onConfirm={onConfirmOwner} />
+          ) : (
+            <div className="max-w-[80%] rounded-2xl rounded-bl-md border-[0.5px] border-rz-border bg-rz-card px-4 py-2.5 text-sm text-rz-text">
+              {message.cardData.question}
+            </div>
+          )
+        ) : isScopeChoiceCard(message.cardData) ? (
+          onChooseScope ? (
+            <ChatScopeChoiceCard messageId={message.id} card={message.cardData} onChoose={onChooseScope} />
+          ) : (
+            <div className="max-w-[80%] rounded-2xl rounded-bl-md border-[0.5px] border-rz-border bg-rz-card px-4 py-2.5 text-sm text-rz-text">
+              {message.cardData.question}
+            </div>
+          )
+        ) : isPaymentChoiceCard(message.cardData) ? (
           onChoosePayment ? (
             <ChatPaymentChoiceCard messageId={message.id} card={message.cardData} onChoose={onChoosePayment} />
           ) : (

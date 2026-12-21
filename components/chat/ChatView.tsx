@@ -285,6 +285,36 @@ export function ChatView({
     }
   }
 
+  /** C9 (T8) — ของร้าน/ส่วนตัว · ยืนยันเงินเจ้าของ (ไม่เรียก AI ไม่หักเครดิต) */
+  async function handleChooseScope(messageId: string, scope: "shop" | "personal") {
+    const res = await apiFetch<{ message: ChatMessageRow }>(`${apiBase}/${messageId}/choose-scope`, {
+      method: "POST",
+      body: JSON.stringify({ scope }),
+    });
+    if (!res.ok) {
+      if (res.code === "already_answered") router.refresh();
+      throw new Error(res.message);
+    }
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.data.message : m)));
+    router.refresh();
+  }
+
+  async function handleConfirmOwner(
+    messageId: string,
+    input: { memberId: string; paymentMethod: "cash" | "transfer" } | { cancel: true },
+  ) {
+    const res = await apiFetch<{ message: ChatMessageRow }>(`${apiBase}/${messageId}/choose-owner`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      if (res.code === "already_answered") router.refresh();
+      throw new Error(res.message);
+    }
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.data.message : m)));
+    router.refresh();
+  }
+
   async function handleCategoryChange(messageId: string, category: string) {
     const res = await apiFetch<UpdateCategoryResponse>(
       `${apiBase}/${messageId}/update-category`,
@@ -605,6 +635,8 @@ export function ChatView({
             onKindChange={handleKindChange}
             onReceiptMetaChange={handleReceiptMetaChange}
             onChoosePayment={variant === "shop" ? handleChoosePayment : undefined}
+            onChooseScope={variant === "shop" ? handleChooseScope : undefined}
+            onConfirmOwner={variant === "shop" ? handleConfirmOwner : undefined}
             variant={variant}
           />
         ))}

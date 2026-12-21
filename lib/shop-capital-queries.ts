@@ -179,7 +179,7 @@ export async function insertCapitalContribution(
 
 export async function createCapitalTx(
   userId: string,
-  input: CapitalTxInput,
+  input: CapitalTxInput & { /** C9 (T8) — Rizq ระบุได้ · ไม่ส่ง = ค่าเริ่มต้นของตาราง (cash) เหมือนเดิม */ paymentMethod?: "cash" | "transfer" },
 ): Promise<{ transaction: CapitalTransaction; member: ShopMember }> {
   const entryDate = input.entryDate ?? today();
   const amount = input.amount.toFixed(2);
@@ -197,10 +197,10 @@ export async function createCapitalTx(
     }
 
     const { rows } = await client.query<CapitalTxRow>(
-      `INSERT INTO capital_transactions (user_id, member_id, amount, direction, note, entry_date)
-       VALUES ($1, $2, $3, $4, $5, $6::date)
+      `INSERT INTO capital_transactions (user_id, member_id, amount, direction, note, entry_date, payment_method)
+       VALUES ($1, $2, $3, $4, $5, $6::date, COALESCE($7, 'cash'))
        RETURNING ${CAPITAL_TX_RETURN}`,
-      [userId, input.memberId, amount, input.direction, input.note ?? null, entryDate],
+      [userId, input.memberId, amount, input.direction, input.note ?? null, entryDate, input.paymentMethod ?? null],
     );
     const row = rows[0]!;
 

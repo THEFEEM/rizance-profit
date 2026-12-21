@@ -19,8 +19,11 @@ import {
 
 export {
   CATEGORY_LABELS,
+  isOwnerChoiceCard,
+  isOwnerTxCard,
   isPaymentChoiceCard,
   isReceiptSplitCard,
+  isScopeChoiceCard,
   RECEIPT_ITEM_CATEGORY_KEYS,
   type ChatCardData,
   type ChatCardPayload,
@@ -39,6 +42,9 @@ export function parseCardPayload(raw: unknown): ChatCardPayload | null {
   }
   if (data.cardType === "payment_choice") {
     return data as ChatPaymentChoiceCardData;
+  }
+  if (data.cardType === "owner_choice" || data.cardType === "owner_tx" || data.cardType === "scope_choice") {
+    return data as unknown as ChatCardPayload;
   }
 
   return data as ChatCardData;
@@ -159,6 +165,9 @@ function mapCardData(raw: unknown): ChatCardPayload | null {
   }
   if (record.cardType === "payment_choice") {
     return record as ChatPaymentChoiceCardData;
+  }
+  if (record.cardType === "owner_choice" || record.cardType === "owner_tx" || record.cardType === "scope_choice") {
+    return record as unknown as ChatCardPayload;
   }
 
   return parseCardData(obj);
