@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { pool } from "@/lib/db";
-import { today } from "@/lib/date";
+import { businessDate } from "@/lib/date";
 import { centsToDecimalString, toCents } from "@/lib/money";
 import { recipeQuantityInPurchaseUnits } from "@/lib/pricing-units";
 import {
@@ -12,6 +12,8 @@ import {
   type ProductionDemand,
 } from "@/lib/stock-usage";
 import type { PurchaseUnit } from "@/types/pricing";
+import { getDayCutoffHour } from "@/lib/pos-settings-queries";
+import { STOCK_LEVEL_LABELS, levelQty, quickLevels, type QuickLevels, type StockLevel } from "@/lib/stock-levels";
 
 /**
  * POS ingredient stock + recipes (BOM).
@@ -60,6 +62,8 @@ export type PosIngredient = {
    */
   isProductionInput?: boolean;
   isInMenuRecipe?: boolean;
+  /** E5 (T15) — จำนวนของปุ่ม เต็ม/ครึ่ง/ใกล้หมด · null = ยังไม่รู้ว่าเต็มเท่าไร · มีเฉพาะจาก listPosIngredients */
+  quickLevels?: QuickLevels | null;
 };
 
 export type IngredientKind = "purchased" | "produced";
@@ -168,6 +172,23 @@ export class PosIngredientNotFoundError extends Error {
 // Master (reuse ตาราง ingredients ของโหมด Pricing)
 // ---------------------------------------------------------------------------
 
+/** E5 (T15) — ยอดในคลังหลังรับของ/ผลิตครั้งล่าสุด (ใช้เป็น "เต็ม" เมื่อไม่ได้ตั้งเป้าหมายสต็อก) */
+const LAST_RECEIVED_QTY = `(
+  SELECT m.qty_after::text FROM ingredient_stock_movements m
+  WHERE m.ingredient_id = ingredients.id AND m.movement_type IN ('restock', 'production_output')
+    AND m.qty_after IS NOT NULL
+  ORDER BY m.created_at DESC LIMIT 1
+)`;
+
+function levelsForRow(r: IngredientRow & { last_received_qty: string | null }): QuickLevels | null {
+  return quickLevels({
+    targetStock: r.target_stock,
+    lastReceivedQty: r.last_received_qty,
+    lowStockThreshold: r.low_stock_threshold,
+    unit: r.purchase_unit,
+  });
+}
+
 /**
  * รายการวัตถุดิบทั้งร้าน + ธงจัดกลุ่ม (Inventory I-2)
  *
@@ -180,7 +201,7 @@ export class PosIngredientNotFoundError extends Error {
  */
 export async function listPosIngredients(userId: string): Promise<PosIngredient[]> {
   const { rows } = await pool.query<
-    IngredientRow & { is_production_input: boolean; is_in_menu_recipe: boolean }
+    IngredientRow & { is_production_input: boolean; is_in_menu_recipe: boolean; last_received_qty: string | null }
   >(
     `SELECT ${INGREDIENT_RETURN},
        EXISTS (
@@ -191,7 +212,8 @@ export async function listPosIngredients(userId: string): Promise<PosIngredient[
        (
          EXISTS (SELECT 1 FROM pos_product_ingredients pi WHERE pi.ingredient_id = ingredients.id)
          OR EXISTS (SELECT 1 FROM pos_modifier_ingredients mi WHERE mi.ingredient_id = ingredients.id)
-       ) AS is_in_menu_recipe
+       ) AS is_in_menu_recipe,
+       ${LAST_RECEIVED_QTY} AS last_received_qty
      FROM ingredients
      WHERE user_id = $1
      ORDER BY name ASC`,
@@ -201,6 +223,7 @@ export async function listPosIngredients(userId: string): Promise<PosIngredient[
     ...mapIngredient(r),
     isProductionInput: r.is_production_input === true,
     isInMenuRecipe: r.is_in_menu_recipe === true,
+    quickLevels: levelsForRow(r),
   }));
 }
 
@@ -659,6 +682,8 @@ export async function restockIngredient(
   userId: string,
   input: RestockInput,
 ): Promise<{ ingredient: PosIngredient; expenseEntryId: string | null }> {
+  // วันขายของร้าน (ซื้อตีหนึ่งนับเป็นของเมื่อวาน) — ตรงกับหน้าเงินสดและใบรับของ
+  const entryDate = businessDate(await getDayCutoffHour(userId));
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -685,7 +710,7 @@ export async function restockIngredient(
           centsToDecimalString(costCents),
           input.paymentMethod ?? "cash",
           `รับวัตถุดิบ ${found[0].name} ${input.quantity} ${found[0].purchase_unit}`.slice(0, 255),
-          today(),
+          entryDate,
         ],
       );
       expenseEntryId = exp[0].id;
@@ -706,19 +731,18 @@ export async function restockIngredient(
       );
     }
 
+    // B6 (T15) — ใช้เครื่องยนต์เดียวกับใบรับของ/ไปตลาด: ต้นทุนเฉลี่ยขยับตามราคารอบนี้
+    // (เดิมทางนี้เพิ่มแต่จำนวน → ของที่ยังไม่มีต้นทุนมูลค่าค้าง ฿0 ทั้งที่ใส่ราคาแล้ว)
+    await applyReceiveLine(client, userId, found[0], {
+      qtyIn: input.quantity,
+      lineCost: costCents > 0 ? costCents / 100 : null,
+      expenseEntryId,
+      purchaseId: null,
+      note: input.note ?? null,
+    });
     const { rows: updated } = await client.query<IngredientRow>(
-      `UPDATE ingredients
-       SET stock_qty = stock_qty + $3, track_stock = true, updated_at = now()
-       WHERE id = $1 AND user_id = $2
-       RETURNING ${INGREDIENT_RETURN}`,
-      [input.ingredientId, userId, input.quantity],
-    );
-
-    await client.query(
-      `INSERT INTO ingredient_stock_movements
-         (user_id, ingredient_id, expense_entry_id, movement_type, qty_change, note)
-       VALUES ($1, $2, $3, 'restock', $4, $5)`,
-      [userId, input.ingredientId, expenseEntryId, input.quantity, input.note ?? null],
+      `SELECT ${INGREDIENT_RETURN} FROM ingredients WHERE id = $1 AND user_id = $2`,
+      [input.ingredientId, userId],
     );
 
     await client.query("COMMIT");
@@ -777,7 +801,8 @@ export async function applyReceiveLine(
 
   // ค่าเฉลี่ยถ่วงน้ำหนัก — ของเก่าที่เหลือ + ของใหม่ที่เพิ่งซื้อ
   // สต็อกติดลบนับเป็น 0 ในการถ่วงน้ำหนัก (ไม่งั้นค่าเฉลี่ยเพี้ยน)
-  let avgCost = before.avg_cost == null ? null : Number(before.avg_cost);
+  // 0 = ยังไม่เคยใส่ราคา (ไม่ใช่ของฟรี) → ใช้ราคารอบนี้ ไม่เอา ฿0 มาถ่วงให้มูลค่าคลังต่ำกว่าจริง (B6 · T15)
+  let avgCost = Number(before.avg_cost ?? 0) > 0 ? Number(before.avg_cost) : null;
   if (unitCost != null) {
     const base = avgCost ?? unitCost;
     const totalQty = Math.max(stockBefore, 0) + opts.qtyIn;
@@ -865,6 +890,7 @@ export async function restockIngredientsBatch(
   userId: string,
   input: MarketTripInput,
 ): Promise<MarketTripResult> {
+  const entryDate = businessDate(await getDayCutoffHour(userId));
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -907,7 +933,7 @@ export async function restockIngredientsBatch(
           centsToDecimalString(totalCents),
           input.paymentMethod ?? "cash",
           label.slice(0, 255),
-          today(),
+          entryDate,
         ],
       );
       expenseEntryId = exp[0].id;
@@ -937,6 +963,36 @@ export async function restockIngredientsBatch(
   } finally {
     client.release();
   }
+}
+
+export class QuickLevelUnknownError extends Error {
+  constructor() {
+    super("level_unknown");
+    this.name = "QuickLevelUnknownError";
+  }
+}
+
+/** E5 (T15) — นับแบบประมาณ: คิดจำนวนจากระดับที่กด แล้วลงผ่านการตรวจนับปกติ (ประวัติบอกว่าเป็นค่าประมาณ) */
+export async function quickCountIngredient(
+  userId: string,
+  ingredientId: string,
+  level: StockLevel,
+): Promise<PosIngredient> {
+  const { rows } = await pool.query<IngredientRow & { last_received_qty: string | null }>(
+    `SELECT ${INGREDIENT_RETURN}, ${LAST_RECEIVED_QTY} AS last_received_qty
+     FROM ingredients WHERE id = $2 AND user_id = $1`,
+    [userId, ingredientId],
+  );
+  if (!rows[0]) throw new PosIngredientNotFoundError();
+  const levels = levelsForRow(rows[0]);
+  // "หมด" = 0 แน่นอน ไม่ต้องรู้ว่าเต็มเท่าไร
+  if (!levels && level !== "empty") throw new QuickLevelUnknownError();
+  return adjustIngredientStock(
+    userId,
+    ingredientId,
+    levels ? levelQty(levels, level) : 0,
+    `นับแบบประมาณ: ${STOCK_LEVEL_LABELS[level]}${levels ? ` (เต็ม = ${levels.full})` : ""}`,
+  );
 }
 
 /** ตรวจนับ/ปรับสต๊อก: ตั้งเป็นจำนวนจริงที่นับได้ → ลง movement ส่วนต่าง */

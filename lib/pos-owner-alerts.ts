@@ -10,7 +10,7 @@ import { createNote } from "@/lib/store-note-queries";
  * เรียกหลัง COMMIT เท่านั้น — การแจ้งล้มต้องไม่ทำให้บิล/การปิดเงินสดพัง แต่ห้ามเงียบ: log ทุกช่องทางที่ล้ม
  */
 
-type AuditActor = { kind: "owner" | "staff"; employeeId?: string | null };
+export type AuditActor = { kind: "owner" | "staff"; employeeId?: string | null };
 
 /** บันทึกถาวร — ห้ามใส่ PIN/hash/token ลง detail */
 export async function writeAudit(

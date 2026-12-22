@@ -5,7 +5,8 @@ import {
   listPurchases,
   receivePurchase,
 } from "@/lib/stock-purchase-queries";
-import { PosIngredientNotFoundError } from "@/lib/pos-ingredient-queries";
+import { IngredientIsProducedError, PosIngredientNotFoundError } from "@/lib/pos-ingredient-queries";
+import { GoodsHasRecipeError, GoodsNotFoundError } from "@/lib/pos-goods-stock-queries";
 import { z } from "zod";
 
 /**
@@ -28,12 +29,16 @@ export async function GET(req: NextRequest) {
   });
 }
 
-const lineSchema = z.object({
-  ingredientId: z.string().uuid(),
-  purchaseQuantity: z.number().positive().max(1_000_000),
-  purchaseUnitName: z.string().trim().min(1).max(30).optional(),
-  totalPrice: z.number().min(0).max(10_000_000).optional(),
-});
+const lineSchema = z
+  .object({
+    // B7 (T15) — วัตถุดิบ หรือ สินค้าขาย อย่างใดอย่างหนึ่ง
+    ingredientId: z.string().uuid().optional(),
+    productId: z.string().uuid().optional(),
+    purchaseQuantity: z.number().positive().max(1_000_000),
+    purchaseUnitName: z.string().trim().min(1).max(30).optional(),
+    totalPrice: z.number().min(0).max(10_000_000).optional(),
+  })
+  .refine((l) => Boolean(l.ingredientId) !== Boolean(l.productId));
 
 const bodySchema = z.object({
   supplierName: z.string().trim().max(120).nullish(),
@@ -42,6 +47,7 @@ const bodySchema = z.object({
   paymentMethod: z.enum(["cash", "transfer"]).optional(),
   discount: z.number().min(0).max(10_000_000).optional(),
   lines: z.array(lineSchema).min(1).max(100),
+  recordExpense: z.boolean().optional(),
   extraItems: z
     .array(z.object({ label: z.string().trim().min(1).max(80), amount: z.number().min(0) }))
     .max(20)
@@ -74,6 +80,15 @@ export async function POST(req: NextRequest) {
     }
     if (err instanceof PurchaseUnitNotFoundError) {
       return NextResponse.json({ error: "purchase_unit_not_found" }, { status: 400 });
+    }
+    if (err instanceof IngredientIsProducedError) {
+      return NextResponse.json({ error: "ingredient_is_produced", data: { name: err.ingredientName } }, { status: 409 });
+    }
+    if (err instanceof GoodsNotFoundError) {
+      return NextResponse.json({ error: "product_not_found" }, { status: 404 });
+    }
+    if (err instanceof GoodsHasRecipeError) {
+      return NextResponse.json({ error: "product_has_recipe", data: { name: err.productName } }, { status: 409 });
     }
     throw err;
   }

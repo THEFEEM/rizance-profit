@@ -1,3 +1,4 @@
+import { STOCK_LEVELS } from "@/lib/stock-levels";
 import { z } from "zod";
 
 const cartLine = z.object({
@@ -411,6 +412,18 @@ export const adjustIngredientSchema = z.object({
   note: z
     .preprocess((v) => (typeof v === "string" ? v.trim() : v), z.string().min(1).max(200))
     .optional(),
+});
+
+/** E5 (T15) — นับแบบประมาณ */
+export const quickCountIngredientSchema = z.object({
+  ingredientId: z.string().uuid(),
+  level: z.enum(STOCK_LEVELS),
+});
+
+/** B6 (T15) — ตรวจนับสินค้าขาย */
+export const countGoodsSchema = z.object({
+  productId: z.string().uuid(),
+  actualQty: z.number().finite().gte(0).max(999_999),
 });
 
 // --- Public QR orders --------------------------------------------------------

@@ -9,6 +9,7 @@ import {
   assertReceivable,
   type IngredientRow,
 } from "@/lib/pos-ingredient-queries";
+import { applyReceiveGoodsLine, lockGoods, type GoodsRow } from "@/lib/pos-goods-stock-queries";
 
 /**
  * เอกสารการซื้อ + หน่วยบรรจุ (0085)
@@ -147,7 +148,9 @@ export async function deactivatePurchaseUnit(userId: string, id: string): Promis
 // ═══ รับของเข้าคลัง ═════════════════════════════════════════════
 
 export type PurchaseLineInput = {
-  ingredientId: string;
+  /** วัตถุดิบ หรือ สินค้าขาย (B7 · T15) — ใส่อย่างใดอย่างหนึ่ง */
+  ingredientId?: string;
+  productId?: string;
   /** จำนวนตามหน่วยที่ซื้อ เช่น 3 (แพ็ค) */
   purchaseQuantity: number;
   /** ชื่อหน่วยที่ซื้อ — ถ้าไม่ส่งจะใช้หน่วย default ของวัตถุดิบ */
@@ -163,6 +166,11 @@ export type ReceivePurchaseInput = {
   paymentMethod?: "cash" | "transfer";
   discount?: number;
   lines: PurchaseLineInput[];
+  /**
+   * B7 (T15) — false = จดรายจ่ายก้อนนี้ไว้แล้ว (เช่น จดผ่าน Rizq) → เพิ่มสต็อก+ต้นทุนอย่างเดียว ไม่ลงรายจ่ายซ้ำ
+   * ค่าเริ่มต้น true = ลงรายจ่ายให้เหมือนเดิม
+   */
+  recordExpense?: boolean;
   /** ของนอกลิสต์ที่ไม่ตัดสต็อก เช่น ถุงกระดาษ — ลงเป็นรายจ่ายอย่างเดียว */
   extraItems?: { label: string; amount: number }[];
   /** บังคับ — กันรับซ้ำตอนเน็ตหลุด */
@@ -245,8 +253,12 @@ export async function receivePurchase(
   try {
     await client.query("BEGIN");
 
+    // สินค้าขายก่อน แล้วค่อยวัตถุดิบ — ลำดับล็อกเดียวกับการปิดบิล
+    const goodsIds = [...new Set(lines.flatMap((l) => (l.productId ? [l.productId] : [])))].sort();
+    const goodsById = new Map((await lockGoods(client, userId, goodsIds)).map((r) => [r.id, r]));
+
     // ล็อกทุกแถวที่จะแตะ เรียง id กัน deadlock (แบบเดียวกับโหมดไปตลาด)
-    const ids = [...new Set(lines.map((l) => l.ingredientId))].sort();
+    const ids = [...new Set(lines.flatMap((l) => (l.ingredientId ? [l.ingredientId] : [])))].sort();
     const { rows: locked } = await client.query<IngredientRow>(
       `SELECT ${INGREDIENT_RETURN} FROM ingredients
        WHERE user_id = $1 AND id = ANY($2::uuid[])
@@ -271,7 +283,9 @@ export async function receivePurchase(
 
     // ── แปลงหน่วย + คิดเงิน (สตางค์-safe) ──
     type Prepared = {
-      row: IngredientRow;
+      target: { kind: "ingredient"; row: IngredientRow } | { kind: "goods"; row: GoodsRow };
+      name: string;
+      stockUnit: string;
       unitName: string;
       factor: number;
       stockQty: number;
@@ -281,7 +295,20 @@ export async function receivePurchase(
     let subtotalCents = 0;
 
     for (const line of lines) {
-      const row = byId.get(line.ingredientId)!;
+      const totalCents = line.totalPrice ? toCents(line.totalPrice) : 0;
+      if (line.productId) {
+        const goods = goodsById.get(line.productId)!;
+        // pos_products เก็บจำนวน 3 ตำแหน่ง
+        const stockQty = Number(line.purchaseQuantity.toFixed(3));
+        if (stockQty <= 0) throw new Error("no_lines");
+        subtotalCents += totalCents;
+        prepared.push({
+          target: { kind: "goods", row: goods },
+          name: goods.name, stockUnit: goods.unit, unitName: goods.unit, factor: 1, stockQty, totalCents,
+        });
+        continue;
+      }
+      const row = byId.get(line.ingredientId!)!;
       const mine = unitRows.filter((u) => u.ingredient_id === line.ingredientId);
       const wanted = line.purchaseUnitName?.trim();
 
@@ -300,9 +327,11 @@ export async function receivePurchase(
       if (!Number.isFinite(factor) || factor <= 0) throw new PurchaseUnitNotFoundError();
 
       const stockQty = Number((line.purchaseQuantity * factor).toFixed(4));
-      const totalCents = line.totalPrice ? toCents(line.totalPrice) : 0;
       subtotalCents += totalCents;
-      prepared.push({ row, unitName, factor, stockQty, totalCents });
+      prepared.push({
+        target: { kind: "ingredient", row },
+        name: row.name, stockUnit: row.purchase_unit, unitName, factor, stockQty, totalCents,
+      });
     }
     for (const e of input.extraItems ?? []) subtotalCents += toCents(e.amount);
 
@@ -358,10 +387,11 @@ export async function receivePurchase(
 
     // ── 2) รายจ่าย 1 ใบต่อ 1 เอกสาร ──
     let expenseEntryId: string | null = null;
-    if (totalCents > 0) {
+    if (totalCents > 0 && input.recordExpense !== false) {
+      const what = prepared.every((p) => p.target.kind === "goods") ? "ซื้อสินค้าเข้าร้าน" : "ซื้อวัตถุดิบ";
       const label =
         input.note?.trim() ||
-        `ซื้อวัตถุดิบ ${documentNo}` +
+        `${what} ${documentNo}` +
           (input.supplierName?.trim() ? ` · ${input.supplierName.trim()}` : "");
       const { rows: exp } = await client.query<{ id: string }>(
         `INSERT INTO expense_entries
@@ -390,13 +420,16 @@ export async function receivePurchase(
 
     // ── 3) รายการ + เข้าสต็อก ──
     for (const p of prepared) {
-      const res = await applyReceiveLine(client, userId, p.row, {
-        qtyIn: p.stockQty,
-        lineCost: p.totalCents > 0 ? p.totalCents / 100 : null,
-        expenseEntryId,
-        purchaseId,
-        note: `${documentNo} · ${p.row.name}`,
-      });
+      const res =
+        p.target.kind === "goods"
+          ? await applyReceiveGoodsLine(client, userId, p.target.row, { qtyIn: p.stockQty, lineCents: p.totalCents })
+          : await applyReceiveLine(client, userId, p.target.row, {
+              qtyIn: p.stockQty,
+              lineCost: p.totalCents > 0 ? p.totalCents / 100 : null,
+              expenseEntryId,
+              purchaseId,
+              note: `${documentNo} · ${p.name}`,
+            });
 
       const purchaseQty = p.stockQty / p.factor;
       await client.query(
@@ -409,13 +442,14 @@ export async function receivePurchase(
         [
           userId,
           purchaseId,
-          p.row.id,
-          p.row.name,
+          // สินค้าขายไม่มี ingredient_id — ประวัติอ่านจากชื่อที่ snapshot ไว้
+          p.target.kind === "ingredient" ? p.target.row.id : null,
+          p.name.slice(0, 120),
           purchaseQty,
           p.unitName,
           p.factor,
           p.stockQty,
-          p.row.purchase_unit,
+          p.stockUnit,
           // ราคาต่อ 1 หน่วยที่ซื้อ (เช่น ต่อแพ็ค)
           p.totalCents > 0 ? (p.totalCents / 100 / purchaseQty).toFixed(4) : "0",
           centsToDecimalString(p.totalCents),
@@ -426,11 +460,11 @@ export async function receivePurchase(
       );
 
       // จำ supplier ล่าสุดของวัตถุดิบตัวนี้
-      if (input.supplierName?.trim()) {
+      if (p.target.kind === "ingredient" && input.supplierName?.trim()) {
         await client.query(
           `UPDATE ingredients SET supplier_name = $3, updated_at = now()
            WHERE id = $1 AND user_id = $2`,
-          [p.row.id, userId, input.supplierName.trim().slice(0, 120)],
+          [p.target.row.id, userId, input.supplierName.trim().slice(0, 120)],
         );
       }
     }
@@ -444,6 +478,8 @@ export async function receivePurchase(
         JSON.stringify({
           purchaseId, documentNo, lines: prepared.length,
           total: centsToDecimalString(totalCents), businessDate: bizDate,
+          expenseRecorded: expenseEntryId !== null,
+          ...(goodsIds.length > 0 ? { productIds: goodsIds } : {}),
         }),
       ],
     );

@@ -40,6 +40,7 @@ const LABELS: Record<string, string> = {
   partner_created: "เพิ่มหุ้นส่วน",
   partner_updated: "แก้หุ้นส่วน",
   purchase_received: "รับของเข้า",
+  product_stock_counted: "ตรวจนับสินค้า",
   attendance_adjusted: "แก้เวลาเข้างาน",
 };
 
@@ -70,6 +71,10 @@ function summarize(action: string, d: Record<string, unknown>): string {
       return `${KIND_TH[String(d.kind)] ?? ""} ${money(d.amount)} · ${d.note || d.category || ""} · วันที่ ${d.entryDate ?? ""}`;
     case "entry_updated":
       return `${KIND_TH[String(d.kind)] ?? ""} ${money(d.amountBefore)} → ${money(d.amountAfter)}${d.source === "rizq" ? " (Rizq)" : ""}`;
+    case "product_stock_counted":
+      return `${d.name ?? ""} ${Number(d.before ?? 0)} → ${Number(d.after ?? 0)} ${d.unit ?? ""}`;
+    case "purchase_received":
+      return `${d.documentNo ?? ""} ${money(d.total)}${d.expenseRecorded === false && Number(d.total) > 0 ? " · ไม่ได้ลงรายจ่าย" : ""}`;
     case "pos_orders_closed_paid":
       return `${d.count ?? 0} ออเดอร์`;
     case "cashier_pin_set":
