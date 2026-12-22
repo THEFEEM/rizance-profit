@@ -1,27 +1,27 @@
 import { Suspense } from "react";
-import Link from "next/link";
 import {
   categoryBreakdown,
   dailyProfitSeries,
   listExpenseInPeriod,
   listIncomeInPeriod,
+  monthlySummary,
+  monthsWithActivity,
   periodExpenseByFixedVariable,
   periodIncomeByCashTransfer,
-  periodSummary,
+  rangeSummary,
+  yearMonthlySeries,
 } from "@/lib/queries";
-import {
-  currentMonth,
-  formatDayShort,
-  formatPeriodRangeLabel,
-  formatWeekdayShortThai,
-  PERIOD_LABELS,
-  periodRange,
-} from "@/lib/date";
+import { formatMonthLabel } from "@/lib/date";
 import { formatMoney, toCents } from "@/lib/money";
 import { shopSplitProfit } from "@/lib/shop-split";
 import { computeShopOnHand } from "@/lib/shop-on-hand";
 import { shopMemberProfitWithdrawable } from "@/lib/shop-profit-withdrawable";
-import { StatsPeriodSelector, type StatsPeriodKey } from "@/components/stats/StatsPeriodSelector";
+import type { StatsRange } from "@/lib/stats-range";
+import { StatsRangeTabs } from "@/components/stats/StatsRangeTabs";
+import { FixedCostNotice } from "@/components/stats/FixedCostNotice";
+import { MonthDaysList } from "@/components/summary/MonthDaysList";
+import { MonthHistoryList } from "@/components/summary/MonthHistoryList";
+import { MonthlyYearOverview } from "@/components/summary/MonthlyYearOverview";
 import { StatsSummaryCards } from "@/components/stats/StatsSummaryCards";
 import { PosGrossProfitCard } from "@/components/PosGrossProfitCard";
 import { posGrossProfit } from "@/lib/pos-gross-profit";
@@ -88,12 +88,12 @@ function groupEntriesByCategory(
 /** Regular-shop Stats — cards, chart, and progress breakdowns. */
 export async function RegularStatsSummary({
   user,
-  period,
+  range,
 }: {
   user: User;
-  period: StatsPeriodKey;
+  range: StatsRange;
 }) {
-  const { start, end } = periodRange(period);
+  const { start, end } = range;
   const [
     periodData,
     cashTransfer,
@@ -101,7 +101,7 @@ export async function RegularStatsSummary({
     dailySeries,
     posGross,
   ] = await Promise.all([
-    periodSummary(user.id, period),
+    rangeSummary(user.id, start, end),
     periodIncomeByCashTransfer(user.id, start, end),
     periodExpenseByFixedVariable(user.id, start, end),
     dailyProfitSeries(user.id, start, end),
@@ -113,17 +113,18 @@ export async function RegularStatsSummary({
   const totalExpense = periodData.expense;
   const entryTotal = periodData.incomeCount + periodData.expenseCount;
 
-  const useWeekdayLabels = period === "last_7";
   const chartData = dailySeries.map((p) => ({
     date: p.date,
-    label: useWeekdayLabels ? formatWeekdayShortThai(p.date) : formatDayShort(p.date),
     profit: Number(p.profit),
     profitDisplay: p.profit,
+    incomeDisplay: p.income,
+    expenseDisplay: p.expense,
   }));
+  const missingFixedCost = entryTotal > 0 && !fixedVariable.hasRentOrWage;
 
   return (
     <>
-      <StatsPeriodSelector period={period} />
+      <StatsRangeTabs key={`${range.key}:${start}:${end}`} range={range} entryCount={entryTotal} />
 
       <div className="mt-4">
         <StatsSummaryCards
@@ -131,30 +132,23 @@ export async function RegularStatsSummary({
           expense={totalExpense}
           profit={periodData.profit}
           currency={user.currency}
-          profitLabel="รายรับหักรายจ่าย"
-          profitRateLabel="เหลือจากรายรับ"
         />
+        {missingFixedCost ? <FixedCostNotice /> : null}
         <PosGrossProfitCard data={posGross} currency={user.currency} periodLabel="ช่วงนี้" />
-        <p className="px-4 pt-2 text-center text-xs text-rz-hint">
-          {formatPeriodRangeLabel(periodData.start, periodData.end)}
-          {entryTotal > 0 && ` · ${entryTotal.toLocaleString()} รายการ`}
-        </p>
       </div>
 
       <section className="mt-6 px-4">
-        <h2 className="mb-2.5 text-sm font-medium text-rz-text">รายรับหักรายจ่ายรายวัน</h2>
+        <h2 className="mb-2.5 text-sm font-medium text-rz-text">กำไรรายวัน</h2>
         <div className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card p-3">
           <DailyProfitChart data={chartData} currency={user.currency} />
         </div>
-        <p className="mt-2 text-center">
-          <Link
-            href={`/summary/monthly?mode=monthly&month=${currentMonth()}`}
-            className="text-sm font-medium text-rz-green"
-          >
-            สรุปรายเดือน →
-          </Link>
-        </p>
       </section>
+
+      {range.month ? (
+        <Suspense fallback={null}>
+          <MonthYearChart user={user} month={range.month} />
+        </Suspense>
+      ) : null}
 
       <div className="mt-6 space-y-6">
         <BreakdownSection title="รายรับ">
@@ -201,8 +195,14 @@ export async function RegularStatsSummary({
       </div>
 
       <Suspense fallback={null}>
-        <ShopPartnerStats user={user} period={period} />
+        <ShopPartnerStats user={user} range={range} />
       </Suspense>
+
+      {range.month ? (
+        <Suspense fallback={null}>
+          <MonthDays user={user} month={range.month} />
+        </Suspense>
+      ) : null}
     </>
   );
 }
@@ -262,9 +262,27 @@ async function ShopCategoryStats({
   );
 }
 
-async function ShopPartnerStats({ user, period }: { user: User; period: StatsPeriodKey }) {
-  const { start, end } = periodRange(period);
-  const shopSplit = await shopSplitProfit(user.id, start, end);
+async function MonthYearChart({ user, month }: { user: User; month: string }) {
+  const year = Number(month.slice(0, 4));
+  const series = await yearMonthlySeries(user.id, year);
+  return <MonthlyYearOverview series={series} year={year} currency={user.currency} />;
+}
+
+async function MonthDays({ user, month }: { user: User; month: string }) {
+  const [summary, history] = await Promise.all([
+    monthlySummary(user.id, month),
+    monthsWithActivity(user.id, 12),
+  ]);
+  return (
+    <>
+      <MonthDaysList days={summary.days} currency={user.currency} />
+      <MonthHistoryList months={history} activeMonth={month} currency={user.currency} />
+    </>
+  );
+}
+
+async function ShopPartnerStats({ user, range }: { user: User; range: StatsRange }) {
+  const shopSplit = await shopSplitProfit(user.id, range.start, range.end);
   if (!shopSplit) return null;
 
   const [shopWithdrawals, onHand] = await Promise.all([
@@ -277,7 +295,7 @@ async function ShopPartnerStats({ user, period }: { user: User; period: StatsPer
         split={shopSplit}
         currency={user.currency}
         accent="green"
-        periodLabel={PERIOD_LABELS[period]}
+        periodLabel={range.month ? formatMonthLabel(range.month) : range.label}
         shopWithdrawals={shopWithdrawals}
       />
       <ShopProfitWithdrawalSection
@@ -289,12 +307,4 @@ async function ShopPartnerStats({ user, period }: { user: User; period: StatsPer
       <ShopAdvanceCreditorsTeaser userId={user.id} currency={user.currency} />
     </>
   );
-}
-
-export function parseRegularStatsParams(params: {
-  period?: string;
-  date?: string;
-}): { period: StatsPeriodKey } {
-  const period: StatsPeriodKey = params.period === "last_30" ? "last_30" : "last_7";
-  return { period };
 }

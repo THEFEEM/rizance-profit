@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatMoney, toCents } from "@/lib/money";
@@ -131,10 +132,9 @@ export function SavingsGoalsSection({
             className="w-full rounded-lg border-[0.5px] border-rz-border bg-rz-bg px-3 py-2 text-sm text-rz-text outline-none focus:border-rz-rose"
           />
           <input
-            type="number"
-            inputMode="decimal"
+            type="text" inputMode="decimal"
             value={target}
-            onChange={(e) => setTarget(e.target.value)}
+            onChange={(e) => setTarget(decimalText(e.target.value))}
             placeholder="เป้าหมาย"
             className="mt-2 w-full rounded-lg border-[0.5px] border-rz-border bg-rz-bg px-3 py-2 text-sm text-rz-text outline-none focus:border-rz-rose"
           />
@@ -208,10 +208,9 @@ export function SavingsGoalsSection({
                     <label className="block text-xs text-rz-muted">
                       เป้าหมาย
                       <input
-                        type="number"
-                        inputMode="decimal"
+                        type="text" inputMode="decimal"
                         value={editTarget}
-                        onChange={(e) => setEditTarget(e.target.value)}
+                        onChange={(e) => setEditTarget(decimalText(e.target.value))}
                         className="mt-1 w-full rounded-lg border-[0.5px] border-rz-border bg-rz-bg px-3 py-2 text-sm text-rz-text outline-none focus:border-rz-rose"
                       />
                     </label>

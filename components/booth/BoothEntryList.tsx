@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatMoney } from "@/lib/money";
-import { formatDayShort } from "@/lib/date";
+import { formatDayShort, formatDateTh } from "@/lib/date";
 import { expenseCategoryLabel, expenseCostTypeLabel, incomeCategoryLabel } from "@/lib/expense-categories";
 import { DeleteConfirm } from "@/components/DeleteConfirm";
 import { ExpenseArrowIcon, IncomeArrowIcon } from "@/components/today/today-icons";
@@ -191,7 +191,7 @@ export function BoothEntryList({
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm text-slate-700">{t}</p>
-                <p className="text-xs text-slate-400">{e.entryDate}</p>
+                <p className="text-xs text-slate-400">{formatDateTh(e.entryDate)}</p>
               </div>
               <span
                 className={`text-sm font-semibold tabular-nums ${

@@ -1,5 +1,7 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
+import { askConfirm } from "@/components/ui/AskSheet";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api-client";
@@ -48,7 +50,7 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
   }
 
   async function closeProject() {
-    if (!confirm(`ปิด${projectScopeNoun(project.projectType)}นี้?`)) return;
+    if (!(await askConfirm({ title: `ปิด${projectScopeNoun(project.projectType)}นี้?`, body: project.name, confirmLabel: "ปิด" }))) return;
     setSaving(true);
     const res = await apiFetch<Project>(`/api/projects/${project.id}`, {
       method: "PATCH",
@@ -82,10 +84,10 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
           <ProjectTextArea label="วัตถุประสงค์" value={objective} onChange={(e) => setObjective(e.target.value)} />
           <ProjectField
             label="งบตั้งต้น (฿)"
-            type="number"
+            type="text"
             inputMode="decimal"
             value={budgetTarget}
-            onChange={(e) => setBudgetTarget(e.target.value)}
+            onChange={(e) => setBudgetTarget(decimalText(e.target.value))}
           />
           <div className="grid grid-cols-2 gap-3">
             <ProjectField type="date" label="วันเริ่ม" value={startDate} onChange={(e) => setStartDate(e.target.value)} />

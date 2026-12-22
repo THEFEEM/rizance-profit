@@ -9,7 +9,7 @@ import { SetupPrimaryButton } from "@/components/booth/setup/SetupField";
 import { UserIcon } from "@/components/booth/setup/icons";
 import { ROLE_STYLES } from "@/components/booth/summary/role-styles";
 import { apiFetch } from "@/lib/api-client";
-import { today } from "@/lib/date";
+import { formatDateTh, today } from "@/lib/date";
 import { SHOW_CAPITAL_WITHDRAWAL } from "@/lib/feature-flags";
 import { formatMoney } from "@/lib/money";
 import {
@@ -61,7 +61,7 @@ function CapitalHistoryList({
           <li key={tx.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
             <div className="min-w-0">
               <p className="truncate text-sm text-rz-text">{title}</p>
-              <p className="text-[10px] text-rz-hint">{tx.entryDate}</p>
+              <p className="text-[10px] text-rz-hint">{formatDateTh(tx.entryDate)}</p>
             </div>
             <span
               className={`rz-tabular shrink-0 text-sm font-medium ${

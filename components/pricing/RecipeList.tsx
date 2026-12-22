@@ -1,5 +1,7 @@
 "use client";
 
+import { askConfirm } from "@/components/ui/AskSheet";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatMoney } from "@/lib/money";
@@ -7,11 +9,19 @@ import { PRICING_LABELS, type MenuItem } from "@/types/pricing";
 
 export function RecipeList({ items }: { items: MenuItem[] }) {
   const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
 
   async function remove(id: string) {
-    if (!window.confirm("ลบเมนูนี้?")) return;
-    await fetch(`/api/menu-items/${id}`, { method: "DELETE" });
-    router.refresh();
+    if (!(await askConfirm({
+      title: "ลบเมนูนี้?",
+      body: items.find((m) => m.id === id)?.name,
+      confirmLabel: "ลบเมนู",
+      danger: true,
+    }))) return;
+    setError(null);
+    const res = await fetch(`/api/menu-items/${id}`, { method: "DELETE" });
+    if (res.ok) router.refresh();
+    else setError(`ลบไม่สำเร็จ (${res.status})`);
   }
 
   if (items.length === 0) {
@@ -21,6 +31,8 @@ export function RecipeList({ items }: { items: MenuItem[] }) {
   }
 
   return (
+    <>
+    {error ? <p className="px-4 pt-3 text-sm text-rz-red">{error}</p> : null}
     <ul className="divide-y divide-rz-border">
       {items.map((m) => (
         <li key={m.id} className="flex items-center gap-3 px-4 py-3.5">
@@ -40,5 +52,6 @@ export function RecipeList({ items }: { items: MenuItem[] }) {
         </li>
       ))}
     </ul>
+    </>
   );
 }

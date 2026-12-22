@@ -8,6 +8,7 @@ import { CONTEXT_COOKIE, entryNavRoutes, resolveTodayContext } from "@/lib/conte
 import { orgDisplayName } from "@/lib/project-ui";
 import { getUserDisplayName } from "@/lib/user-display";
 import { getPublicPosAppUrl, isProduction } from "@/lib/env";
+import { getShopLogoUrl } from "@/lib/shop-profile-queries";
 
 /** F3 (T5) — ลิงก์ POS · prod ไม่มี env → โดเมนจริง (ไม่ปล่อยลิงก์ localhost) */
 function posHomeUrl(): string {
@@ -20,7 +21,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (!user) redirect("/login");
 
   const rawContext = (await cookies()).get(CONTEXT_COOKIE)?.value;
-  const resolved = await resolveTodayContext(user.id, undefined, rawContext);
+  const [resolved, shopLogoUrl] = await Promise.all([
+    resolveTodayContext(user.id, undefined, rawContext),
+    getShopLogoUrl(user.id),
+  ]);
   const navRoutes = entryNavRoutes(resolved);
 
   return (
@@ -36,7 +40,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               ? getUserDisplayName(user)
               : user.shopName
         }
-        avatarUrl={user.avatarUrl}
+        // B7 (T14) — หัวจอที่เขียนชื่อร้านใช้โลโก้ร้าน · รูปคนใช้เฉพาะโหมดส่วนตัว
+        avatarUrl={
+          resolved.mode === "personal" ? user.avatarUrl : resolved.mode === "project" ? null : shopLogoUrl
+        }
         dateLabel={formatDateLabel(today())}
         mode={resolved.mode}
         posUrl={resolved.mode === "regular" ? posHomeUrl() : undefined}

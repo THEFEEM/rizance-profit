@@ -81,7 +81,7 @@ function salesLines(d: SalesInsights): string[] {
 function bookLines(b: DayBooks): string[] {
   const lines = [
     `รายรับรวม ${baht(b.income)} · รายจ่าย ${baht(b.expense)}`,
-    `รายรับหักรายจ่าย ${baht(b.net)}`,
+    `กำไร ${baht(b.net)} (รายรับ − รายจ่าย)`,
   ];
   if (toCents(b.manualIncome) > 0) lines.push(`(รวมรายรับที่จดเองนอก POS ${baht(b.manualIncome)})`);
   return lines;

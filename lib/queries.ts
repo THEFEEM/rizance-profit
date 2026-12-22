@@ -727,6 +727,15 @@ export async function monthToDateSummary(userId: string): Promise<AllTimeSummary
 
 export async function periodSummary(userId: string, period: PeriodKey): Promise<PeriodSummary> {
   const { start, end } = periodRange(period);
+  return { period, ...(await rangeSummary(userId, start, end)) };
+}
+
+/** S9 (T14) — ยอดรวมของช่วงวันที่ใด ๆ · periodSummary (Rizq/API) ใช้ตัวเดียวกัน ตัวเลขจึงตรงกันทุกหน้า */
+export async function rangeSummary(
+  userId: string,
+  start: string,
+  end: string,
+): Promise<Omit<PeriodSummary, "period">> {
   const { rows } = await query<{
     income: string;
     expense: string;
@@ -746,7 +755,6 @@ export async function periodSummary(userId: string, period: PeriodKey): Promise<
   );
   const r = rows[0];
   return {
-    period,
     start,
     end,
     income: r.income,
@@ -884,7 +892,7 @@ export async function periodExpenseByFixedVariable(
   userId: string,
   start: string,
   end: string,
-): Promise<{ fixedExpense: string; variableExpense: string }> {
+): Promise<{ fixedExpense: string; variableExpense: string; hasRentOrWage: boolean }> {
   const { rows } = await query<{ amount: string; category: string }>(
     `SELECT amount, category FROM expense_entries
      WHERE user_id = $1 AND entry_date >= $2 AND entry_date <= $3`,
@@ -900,6 +908,8 @@ export async function periodExpenseByFixedVariable(
   return {
     fixedExpense: centsToDecimalString(fixedCents),
     variableExpense: centsToDecimalString(variableCents),
+    // S2 (T14) — "อุปกรณ์" ก็นับเป็นคงที่ ซื้อเทปม้วนเดียวต้องไม่ทำให้คำเตือนค่าเช่า/ค่าแรงหาย
+    hasRentOrWage: rows.some((row) => row.category === "rent" || row.category === "wage"),
   };
 }
 

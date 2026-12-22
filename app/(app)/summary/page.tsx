@@ -4,10 +4,8 @@ import { getCurrentUser } from "@/lib/session";
 import { CONTEXT_COOKIE, resolveTodayContext } from "@/lib/context";
 import { SHOW_ORG_MODE, SHOW_PERSONAL_MODE } from "@/lib/feature-flags";
 import { userHasOrgData, userHasPersonalData } from "@/lib/mode-access";
-import {
-  RegularStatsSummary,
-  parseRegularStatsParams,
-} from "@/components/stats/RegularStatsSummary";
+import { RegularStatsSummary } from "@/components/stats/RegularStatsSummary";
+import { parseStatsRange, type StatsRangeParams } from "@/lib/stats-range";
 import {
   BoothStatsSummary,
 } from "@/components/stats/BoothStatsSummary";
@@ -17,7 +15,7 @@ export const dynamic = "force-dynamic";
 export default async function StatsSummaryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ period?: string; date?: string }>;
+  searchParams: Promise<StatsRangeParams>;
 }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
@@ -38,7 +36,6 @@ export default async function StatsSummaryPage({
     redirect("/personal/summary");
   }
 
-  const { period } = parseRegularStatsParams(params);
 
   return (
     <div className="pb-6">
@@ -47,7 +44,7 @@ export default async function StatsSummaryPage({
       </div>
 
       {ctx.mode === "regular" ? (
-        <RegularStatsSummary user={user} period={period} />
+        <RegularStatsSummary user={user} range={parseStatsRange(params)} />
       ) : ctx.mode === "booth" ? (
         <BoothStatsSummary user={user} booth={ctx.booth} />
       ) : null}

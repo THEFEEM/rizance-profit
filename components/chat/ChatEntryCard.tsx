@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { CategoryGrid } from "@/components/CategoryGrid";
-import { formatMoney } from "@/lib/format";
-import { currencySymbol } from "@/lib/money";
+import { formatDateTh } from "@/lib/date";
+import { formatMoneyShort } from "@/lib/money";
+import { askConfirm } from "@/components/ui/AskSheet";
 import type { ChatCardData } from "@/lib/chat-types";
 import {
   EXPENSE_CATEGORY_GRID_OPTIONS,
@@ -63,7 +64,8 @@ export function ChatEntryCard({
     !isPersonal && onPaymentMethodChange != null && (!isBooth || isIncome);
 
   async function handleCategoryChange(next: string) {
-    if (next === card.category) {
+    // askCategory: กดตัวเดิมก็ต้องส่ง เพื่อปิดคำถาม (B6)
+    if (next === card.category && !card.askCategory) {
       setEditing(false);
       return;
     }
@@ -144,9 +146,15 @@ export function ChatEntryCard({
     }
   }
 
-  function handleCancelEntry() {
-    if (!window.confirm("ยกเลิกรายการนี้? ยอดเงินจะถูกลบออกจากบัญชี")) return;
-    onDelete(messageId);
+  async function handleCancelEntry() {
+    const ok = await askConfirm({
+      title: "ยกเลิกรายการนี้?",
+      body: `${card.note || card.categoryLabel} · ${formatMoneyShort(card.amount, currency)}\nยอดเงินจะถูกลบออกจากบัญชี`,
+      cancelLabel: "ไม่ยกเลิก",
+      confirmLabel: "ยกเลิกรายการ",
+      danger: true,
+    });
+    if (ok) onDelete(messageId);
   }
 
   async function handleKindChange(next: "income" | "expense") {
@@ -185,7 +193,7 @@ export function ChatEntryCard({
 
         <div className={`px-4 py-3 ${!entryId ? "opacity-50" : ""}`}>
           <div className="flex items-baseline justify-between gap-3">
-            <span className={`min-w-0 truncate text-sm text-rz-text ${!entryId ? "line-through" : ""}`}>
+            <span className={`min-w-0 break-words text-sm text-rz-text ${!entryId ? "line-through" : ""}`}>
               {card.note || card.categoryLabel}
             </span>
             <span
@@ -193,17 +201,41 @@ export function ChatEntryCard({
                 isIncome ? "text-rz-green" : "text-rz-red"
               } ${!entryId ? "line-through" : ""}`}
             >
-              {currencySymbol(currency)}
-              {formatMoney(card.amount)}
+              {formatMoneyShort(card.amount, currency)}
             </span>
           </div>
           <p className="mt-1 text-xs text-rz-hint">
-            {[card.categoryLabel, methodLabel, card.entryDate].filter(Boolean).join(" · ")}
+            {[card.categoryLabel, methodLabel, formatDateTh(card.entryDate)].filter(Boolean).join(" · ")}
           </p>
           {card.confidence === "low" && entryId && !confirmed && (
             <p className="mt-2 text-xs text-rz-red">Rizq ไม่แน่ใจ ตรวจสอบด้วยนะครับ</p>
           )}
         </div>
+
+        {/* B6 (T14) — ไม่แน่ใจหมวด ถามกลับด้วยปุ่ม 2 ตัวเลือก */}
+        {entryId && !confirmed && !panelOpen && !isIncome && card.askCategory && (
+          <div className="border-t-[0.5px] border-rz-border px-4 py-3">
+            <p className="text-xs text-rz-muted">เป็นส่วนผสมของสินค้า หรือของใช้ในร้านครับ?</p>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {(
+                [
+                  ["materials", "วัตถุดิบ"],
+                  ["equipment", "อุปกรณ์"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCategoryChange(key)}
+                  className="tap-target min-h-12 rounded-lg border-[0.5px] border-rz-border bg-rz-elevated text-sm text-rz-text active:opacity-90 disabled:opacity-60"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {entryId && panelOpen && (
           <div className="space-y-3 border-t-[0.5px] border-rz-border px-4 py-3">
@@ -407,12 +439,11 @@ export function ChatEntryCard({
               isIncome ? "text-rz-green" : "text-rz-red"
             }`}
           >
-            {currencySymbol(currency)}
-            {formatMoney(card.amount)}
+            {formatMoneyShort(card.amount, currency)}
           </span>
         </div>
 
-        <p className="mt-1 text-xs text-rz-hint">{card.entryDate}</p>
+        <p className="mt-1 text-xs text-rz-hint">{formatDateTh(card.entryDate)}</p>
 
         {card.confidence === "low" && (
           <p className="mt-2 text-xs text-rz-red">Rizq ไม่แน่ใจ ตรวจสอบด้วยนะครับ</p>

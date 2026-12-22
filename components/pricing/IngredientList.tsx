@@ -1,5 +1,6 @@
 "use client";
 
+import { askConfirm } from "@/components/ui/AskSheet";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -17,7 +18,12 @@ export function IngredientList({ items }: { items: Ingredient[] }) {
 
   async function remove(id: string) {
     if (deleting) return;
-    if (!window.confirm("ลบวัตถุดิบนี้?")) return;
+    if (!(await askConfirm({
+      title: "ลบวัตถุดิบนี้?",
+      body: items.find((i) => i.id === id)?.name,
+      confirmLabel: "ลบวัตถุดิบ",
+      danger: true,
+    }))) return;
     setDeleting(id);
     setError(null);
     const res = await fetch(`/api/ingredients/${id}`, { method: "DELETE" });

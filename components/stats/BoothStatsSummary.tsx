@@ -5,8 +5,7 @@ import {
   listBoothIncome,
   splitProfit,
 } from "@/lib/booth-queries";
-import { inclusiveEventDays } from "@/lib/booth-split";
-import { formatDayShort, formatWeekdayShortThai } from "@/lib/date";
+import { formatDayShort } from "@/lib/date";
 import { formatMoney, toCents } from "@/lib/money";
 import { StatsSummaryCards } from "@/components/stats/StatsSummaryCards";
 import { DailyProfitChart } from "@/components/stats/DailyProfitChart";
@@ -108,12 +107,12 @@ export async function BoothStatsSummary({
   const incomeEntries = groupEntriesByCategory(incomes);
   const expenseEntries = groupEntriesByCategory(expenses);
 
-  const useWeekdayLabels = inclusiveEventDays(booth.startDate, booth.endDate) <= 7;
   const chartData = dailySeries.map((p) => ({
     date: p.date,
-    label: useWeekdayLabels ? formatWeekdayShortThai(p.date) : formatDayShort(p.date),
     profit: Number(p.profit),
     profitDisplay: p.profit,
+    incomeDisplay: p.income,
+    expenseDisplay: p.expense,
   }));
 
   return (

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTh } from "@/lib/date";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatMoney } from "@/lib/money";
@@ -62,7 +63,7 @@ export function TransferList({
               </div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] text-rz-text">{title}</p>
-                <p className="text-[10px] text-rz-hint">{t.entryDate}</p>
+                <p className="text-[10px] text-rz-hint">{formatDateTh(t.entryDate)}</p>
               </div>
               <span className="rz-tabular shrink-0 text-[13px] font-medium text-rz-blue">
                 {formatMoney(t.amount, currency)}

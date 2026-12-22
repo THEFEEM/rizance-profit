@@ -8,6 +8,7 @@ function profitRatePercent(income: string, profit: string): string {
 
 function SummaryCard({
   label,
+  hint,
   value,
   tone,
   accent = "green",
@@ -15,6 +16,8 @@ function SummaryCard({
   progressAccent,
 }: {
   label: string;
+  /** คำอธิบายเล็กใต้ตัวเลข */
+  hint?: string;
   value: string;
   tone: "green" | "red" | "muted" | "amber" | "purple" | "rose";
   accent?: "green" | "amber" | "purple" | "rose";
@@ -35,17 +38,6 @@ function SummaryCard({
               ? "text-rz-red"
               : "text-rz-hint";
 
-  const borderClass =
-    accent === "rose" && tone === "rose"
-      ? "border-rz-rose/30"
-      : accent === "amber" && (tone === "green" || tone === "amber")
-        ? "border-rz-amber/30"
-        : accent === "purple" && tone === "purple"
-          ? "border-rz-purple/30"
-          : accent === "green" && tone === "green"
-            ? "border-rz-green/30"
-            : "border-rz-border";
-
   const barAccent = progressAccent ?? (tone === "green" || tone === "amber" || tone === "red" ? tone : accent);
   const progressBarClass =
     barAccent === "green"
@@ -62,10 +54,11 @@ function SummaryCard({
 
   return (
     <div
-      className={`rounded-[14px] border-[0.5px] bg-rz-card px-4 py-3.5 ${borderClass}`}
+      className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card px-4 py-3.5"
     >
       <p className="text-xs text-rz-muted">{label}</p>
       <p className={`mt-1 text-lg font-medium rz-tabular ${valueClass}`}>{value}</p>
+      {hint ? <p className="mt-0.5 text-[11px] text-rz-hint">{hint}</p> : null}
       {progressPct !== undefined && (
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-rz-elevated">
           <div
@@ -86,8 +79,6 @@ export function StatsSummaryCards({
   currency = "THB",
   accent = "green",
   variant = "profit",
-  profitLabel = "กำไรสุทธิ",
-  profitRateLabel = "อัตรากำไร",
   remaining,
   budgetUsedPct = 0,
   balance,
@@ -104,9 +95,6 @@ export function StatsSummaryCards({
   balance?: string;
   /** Savings progress from goals (current / target aggregate). */
   savingsRatePct?: number;
-  /** B1 (T2) — โหมดร้านใช้ "รายรับหักรายจ่าย" แทน "กำไรสุทธิ" (ยังไม่หักต้นทุนสินค้า) */
-  profitLabel?: string;
-  profitRateLabel?: string;
 }) {
   if (variant === "personal") {
     const balanceValue = balance ?? profit ?? "0.00";
@@ -183,13 +171,16 @@ export function StatsSummaryCards({
       />
       <SummaryCard label="รายจ่ายรวม" value={formatMoney(expense, currency)} tone="red" />
       <SummaryCard
-        label={profitLabel}
+        // S1 (T14) — คำเดียวทั้งแอป: "กำไร" = รายรับ − รายจ่าย
+        label="กำไร"
+        hint="รายรับ − รายจ่าย"
         value={formatMoney(profitValue, currency)}
         tone={profitTone}
         accent={accent}
       />
       <SummaryCard
-        label={profitRateLabel}
+        label="อัตรากำไร"
+        hint="กำไร ÷ รายรับ"
         value={`${profitRatePercent(income, profitValue)}%`}
         tone={accent}
         accent={accent}

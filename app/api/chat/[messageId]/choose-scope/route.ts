@@ -76,6 +76,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ messageId:
         note: p.note,
         entryDate: p.entryDate,
         confidence: p.confidence,
+        askCategory: p.askCategory,
       } satisfies ChatCardData;
     } else if (scope === "shop") {
       const what = p.note?.trim() || p.categoryLabel;
@@ -92,6 +93,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ messageId:
           note: p.note,
           entryDate: p.entryDate,
           confidence: p.confidence,
+          askCategory: p.askCategory,
         },
         sourceText: card.sourceText,
       } satisfies ChatPaymentChoiceCardData;

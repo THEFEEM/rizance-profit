@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { formatMoney } from "@/lib/money";
 import { formatDateLabel } from "@/lib/date";
@@ -104,9 +105,7 @@ function CategorySection({
                     </span>
                     <span className="block text-xs text-rz-hint">{row.count} รายการ</span>
                   </span>
-                  <span className="text-rz-hint" aria-hidden>
-                    {expanded ? "▾" : "▸"}
-                  </span>
+                  <ChevronRight className={`h-6 w-6 shrink-0 text-rz-muted transition-transform ${expanded ? "rotate-90" : ""}`} strokeWidth={2} aria-hidden />
                 </button>
                 {expanded && entries.length > 0 && (
                   <ul className="border-t-[0.5px] border-rz-border bg-rz-elevated/50">

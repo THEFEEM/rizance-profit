@@ -38,7 +38,7 @@ export function LandingPage() {
             Rizance
           </Link>
           <div className="text-[12.5px] text-[var(--rz-muted)]">
-            © {new Date().getFullYear()} Rizance — สร้างขึ้นเพื่อผู้ประกอบการรายย่อย
+            © {new Date().getFullYear() + 543} Rizance — สร้างขึ้นเพื่อผู้ประกอบการรายย่อย
           </div>
           <div className="flex max-w-full flex-wrap gap-x-6 gap-y-3">
             <a href="#features" className={`rounded-md text-[13px] text-[var(--rz-muted)] transition-colors hover:text-[var(--rz-text)] ${focusRing}`}>

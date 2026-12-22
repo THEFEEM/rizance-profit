@@ -12,8 +12,10 @@ function GridCell({
   amount,
   currency,
   amountClassName = "text-base",
+  hint,
 }: {
   label: string;
+  hint?: string;
   amount: string;
   currency: string;
   amountClassName?: string;
@@ -26,6 +28,7 @@ function GridCell({
       >
         {formatMoney(amount, currency)}
       </p>
+      {hint ? <p className="mt-0.5 text-[11px] text-rz-hint">{hint}</p> : null}
     </div>
   );
 }
@@ -73,6 +76,7 @@ export function TodayBalanceCard({
             label={profitLabel}
             amount={cumulativeProfit}
             currency={currency}
+            hint="รายรับ − รายจ่าย"
           />
           {/* B5 (T12) — กดดูที่มาของยอด + ตั้งยอดตั้งต้น */}
           <OnHandBreakdownButton>

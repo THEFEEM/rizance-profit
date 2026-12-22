@@ -8,7 +8,10 @@ import { INSIGHT_PERIODS, isInsightPeriod, type InsightPeriod } from "@/lib/pos-
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
+  expenseCategoryLabel,
+  incomeCategoryLabel,
 } from "@/lib/expense-categories";
+import { guardExpenseCategory } from "@/lib/rizq-category-guard";
 
 export const CHAT_PARSE_MODEL = "gpt-4.1-mini";
 
@@ -26,6 +29,8 @@ export type ParsedEntry = {
   splitTotal?: number | null;
   /** C9 (T8) — รายจ่ายที่ฟังเหมือนของใช้ส่วนตัว (ข้าวกินเอง ค่าโทรศัพท์ส่วนตัว) → ถามก่อนจด */
   maybePersonal?: boolean;
+  /** B6 (T14) — ไม่แน่ใจว่าเป็นวัตถุดิบหรืออุปกรณ์ → การ์ดมีปุ่มให้เลือก 2 ปุ่ม */
+  askCategory?: boolean;
 };
 
 /** C9 (T8) — เงินเจ้าของ/หุ้นส่วน (ไม่ใช่รายรับ-รายจ่ายร้าน) */
@@ -121,6 +126,7 @@ function parseRecordArgs(out: Record<string, unknown>): ParsedEntry {
         ? out.split_total
         : null,
     maybePersonal: out.maybe_personal === true,
+    askCategory: kind === "expense" && out.category_unsure === true,
   };
 }
 
@@ -168,6 +174,7 @@ export function reconcileRecordEntries(
   }
 
   const kept: ParsedEntry[] = [];
+  const named = new Map<ParsedEntry, ParsedEntry>();
   for (const kind of ["income", "expense"] as const) {
     let group = raw.filter((entry) => entry.kind === kind);
     if (group.length === 0) continue;
@@ -210,10 +217,33 @@ export function reconcileRecordEntries(
       }
     }
     kept.push(...group);
+    nameSplitParts(group, statedTotal).forEach((entry, index) => named.set(group[index], entry));
   }
 
   // คงลำดับตามที่ผู้ใช้พิมพ์
-  return { ok: true, entries: raw.filter((entry) => kept.includes(entry)) };
+  return { ok: true, entries: raw.filter((entry) => kept.includes(entry)).map((entry) => named.get(entry) ?? entry) };
+}
+
+/**
+ * B8 (T14) — ยอดเดียวแยกเงินสด/โอน: เดิมทุกการ์ดชื่อ "ขายได้ 3200" เหมือนจดซ้ำ
+ * → "ขายหน้าร้าน (เงินสด) · แยกจากยอด 3,200" / "ขายหน้าร้าน (โอน) · แยกจากยอด 3,200"
+ */
+function nameSplitParts(group: ParsedEntry[], statedTotal: number | null): ParsedEntry[] {
+  const methods = new Set(group.map((entry) => entry.paymentMethod));
+  if (group.length < 2 || methods.size < 2 || methods.has(null)) return group;
+  const sameName = new Set(group.map((entry) => entry.note?.trim() ?? "")).size === 1;
+  if (statedTotal == null && !sameName) return group;
+
+  return group.map((entry) => {
+    const note = entry.note?.trim() ?? "";
+    const generic = note === "" || /\d|เงินสด|โอน/.test(note) || /^(?:ขาย|ขายได้|ยอดขาย|จ่าย|ซื้อ)$/.test(note);
+    const label =
+      entry.kind === "income"
+        ? incomeCategoryLabel(entry.category ?? "storefront")
+        : expenseCategoryLabel(entry.category ?? "expense_misc");
+    const from = statedTotal != null ? ` · แยกจากยอด ${bahtText(toCents(statedTotal)).slice(1)}` : "";
+    return { ...entry, note: `${generic ? label : note} (${methodText(entry.paymentMethod)})${from}` };
+  });
 }
 
 function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTool[] {
@@ -266,6 +296,11 @@ function buildTools(todayDate: string): OpenAI.Chat.Completions.ChatCompletionTo
               type: "boolean",
               description:
                 "true เมื่อเป็นรายจ่ายที่มักเป็นของใช้ส่วนตัวและผู้ใช้ไม่ได้บอกว่าเป็นของร้าน เช่น ข้าวกินเอง ค่าโทรศัพท์ เสื้อผ้า ค่าน้ำมันรถ ค่าเทอมลูก",
+            },
+            category_unsure: {
+              type: "boolean",
+              description:
+                "true เฉพาะเมื่อเป็นของที่ซื้อเข้าร้านแต่ดูไม่ออกว่าเป็นส่วนผสมของสินค้า (materials) หรือของใช้ในร้าน (equipment) — ใส่หมวดที่น่าจะใช่ไว้ก่อน ระบบจะถามเอง",
             },
             split_total: {
               type: ["number", "null"],
@@ -381,8 +416,9 @@ export const RIZQ_CATEGORY_EXAMPLES =
   "ตัวอย่างหมวด:\n" +
   "- 'ขาย(โอน) 5400' หรือ 'ขายได้ 5400 โอน' → income storefront transfer ('โอน' คือวิธีรับเงิน ไม่ใช่เดลิเวอรี และไม่ใช่ออนไลน์)\n" +
   "- ขายที่ไม่บอกช่องทาง → storefront · delivery เฉพาะเมื่อพูดถึง Grab, LINE MAN, Foodpanda, Robinhood, ไรเดอร์ หรือเดลิเวอรี · online เฉพาะเมื่อพูดถึง Shopee, Lazada, TikTok, Facebook, LINE OA, ไลฟ์ หรือออนไลน์\n" +
-  "- น้ำแข็ง ผัก เนื้อ หมู ไก่ ไข่ นม แป้ง น้ำตาล เมล็ดกาแฟ แก๊สหุงต้ม แก้ว ถุง กล่อง หลอด → expense materials\n" +
-  "- ค่าส่ง Flash, Kerry, ไปรษณีย์ → shipping · ค่าไฟ ค่าน้ำ ค่าเน็ต → utilities · ค่าจ้าง เงินเดือนลูกจ้าง → wage · ยิงแอด บูสต์โพสต์ → marketing · หม้อ เตา ตู้เย็น → equipment\n";
+  "- น้ำแข็ง น้ำเชื่อม ผัก เนื้อ หมู ไก่ ไข่ นม แป้ง น้ำตาล เมล็ดกาแฟ แก๊สหุงต้ม แก้ว กล่อง หลอด → expense materials\n" +
+  "- ค่าส่ง Flash, Kerry, ไปรษณีย์ → shipping · ค่าไฟ ค่าน้ำ ค่าเน็ต → utilities · ค่าจ้าง เงินเดือนลูกจ้าง → wage · ยิงแอด บูสต์โพสต์ → marketing · หม้อ เตา ตู้เย็น → equipment\n" +
+  "- ของใช้ในร้านที่ไม่ได้เป็นส่วนผสมของสินค้า เช่น เทปกาว ถุงหิ้ว ไม้กวาด ปากกา น้ำยาล้างจาน ทิชชู → expense equipment (ไม่ใช่ materials)\n";
 
 function buildPrompt(todayDate: string): string {
   return (
@@ -392,7 +428,7 @@ function buildPrompt(todayDate: string): string {
     "- ถ้าถามสรุปการเงิน กำไร รายรับ รายจ่าย เงินคงเหลือ หรือหมวดค่าใช้จ่าย → เรียก get_financial_summary เท่านั้น (ห้ามตอบสรุปเป็นข้อความเอง)\n" +
     "- ถ้าถามยอดรับหรือยอดขายแยกเงินสดกับเงินโอน เช่น 'วันนี้ยอดขายเท่าไร แยกสดกับโอน' → ใช้ metric=income_by_method ถ้าถามว่าเงินเหลือเท่าไร → ใช้ metric=on_hand\n" +
     "- ถ้าถามวิเคราะห์การขาย เช่น 'อะไรขายดี', 'ช่วงไหนขายดี', 'ส่วนลดเท่าไร', 'เมนูไหนกำไรดี', 'ควรทำอะไรต่อ', 'แนะนำร้านหน่อย' → เรียก get_sales_insights (ห้ามตอบเอง)\n" +
-    "- ถ้าถามรายรับ รายจ่าย กำไร (รายรับหักรายจ่าย) เงินคงเหลือ หรือหมวดค่าใช้จ่ายของบัญชี → get_financial_summary\n" +
+    "- ถ้าถามรายรับ รายจ่าย กำไร (= รายรับ − รายจ่าย) เงินคงเหลือ หรือหมวดค่าใช้จ่ายของบัญชี → get_financial_summary\n" +
     "- ถ้าทักทาย คุยทั่วไป หรือไม่ใช่ทั้งสองอย่าง → ตอบเป็นข้อความภาษาไทยโดยไม่เรียก tool\n" +
     "สำหรับ record_entry: ถ้าข้อมูลไม่พอ (ไม่มีจำนวนเงิน) ใส่ reply ถามกลับ ห้ามเดา amount\n" +
     "สำหรับ record_entry: หมวดหมู่เลือก key จาก list เท่านั้น\n" +
@@ -492,7 +528,13 @@ export async function parseUserMessage(
         : functionCalls.filter((call) => call.function.name === "record_entry");
       if (recordCalls.length > 0) {
         const checked = reconcileRecordEntries(
-          recordCalls.map((call) => parseRecordArgs(parseToolArgs(call.function.arguments))),
+          recordCalls.map((call) => {
+            const entry = parseRecordArgs(parseToolArgs(call.function.arguments));
+            if (entry.kind !== "expense") return entry;
+            const category = guardExpenseCategory(entry.category, entry.note, text, recordCalls.length === 1);
+            // จับคำได้แล้ว = แน่ใจ ไม่ต้องถาม
+            return { ...entry, category, askCategory: entry.askCategory && category === entry.category };
+          }),
         );
         if (!checked.ok) return { type: "reply", reply: checked.reply };
         if (checked.entries.length === 1) return { type: "record", entry: checked.entries[0] };

@@ -6,17 +6,20 @@ import { addMonths } from "@/lib/date";
 export function MonthNav({
   month,
   label,
-  mode = "monthly",
+  hrefPrefix = "/summary/monthly?mode=monthly&month=",
+  maxMonth,
 }: {
   month: string;
   label: string;
-  mode?: string;
+  hrefPrefix?: string;
+  /** เดือนล่าสุดที่เลื่อนไปได้ (ไม่ใส่ = ไม่จำกัด) */
+  maxMonth?: string;
 }) {
   const prev = addMonths(month, -1);
   const next = addMonths(month, 1);
 
   function href(targetMonth: string) {
-    return `/summary/monthly?mode=${mode}&month=${targetMonth}`;
+    return `${hrefPrefix}${targetMonth}`;
   }
 
   return (
@@ -29,13 +32,17 @@ export function MonthNav({
         ◀
       </Link>
       <p className="min-w-0 flex-1 text-center text-base font-medium text-rz-text">{label}</p>
-      <Link
-        href={href(next)}
-        className="tap-target flex h-12 w-12 items-center justify-center rounded-full text-xl font-medium text-rz-muted active:bg-rz-elevated"
-        aria-label="เดือนถัดไป"
-      >
-        ▶
-      </Link>
+      {maxMonth && next > maxMonth ? (
+        <span className="h-12 w-12" aria-hidden />
+      ) : (
+        <Link
+          href={href(next)}
+          className="tap-target flex h-12 w-12 items-center justify-center rounded-full text-xl font-medium text-rz-muted active:bg-rz-elevated"
+          aria-label="เดือนถัดไป"
+        >
+          ▶
+        </Link>
+      )}
     </div>
   );
 }

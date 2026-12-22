@@ -5,7 +5,7 @@ import {
   expenseCategoryLabel,
   incomeCategoryLabel,
 } from "@/lib/expense-categories";
-import { formatMoney } from "@/lib/format";
+import { formatMoneyShort } from "@/lib/money";
 import { sumDecimals } from "@/lib/money";
 import {
   allTimeIncomeByCashTransfer,
@@ -124,7 +124,7 @@ async function fetchSummaryData(
 }
 
 function fmtBaht(amount: string): string {
-  return `฿${formatMoney(amount)}`;
+  return formatMoneyShort(amount);
 }
 
 function moneyLine(label: string, amount: string): string {

@@ -1,5 +1,8 @@
 "use client";
 
+import { askConfirm } from "@/components/ui/AskSheet";
+import { decimalText } from "@/lib/decimal-text";
+import { formatMoney } from "@/lib/money";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
@@ -92,11 +95,14 @@ export function OverheadsEditor({
   }
 
   async function removeOther(id: string) {
-    if (!window.confirm("ลบรายการนี้?")) return;
+    const label = items.find((o) => o.id === id)?.label;
+    if (!(await askConfirm({ title: "ลบรายการนี้?", body: label ?? undefined, confirmLabel: "ลบรายการ", danger: true }))) return;
     const res = await fetch(`/api/overheads/${id}`, { method: "DELETE" });
     if (res.ok) {
       setItems((prev) => prev.filter((o) => o.id !== id));
       router.refresh();
+    } else {
+      setError(`ลบไม่สำเร็จ (${res.status})`);
     }
   }
 
@@ -107,20 +113,15 @@ export function OverheadsEditor({
         <div className="mt-3 flex flex-col gap-3">
           <Input
             label={PRICING_LABELS.cupsPerMonth}
-            type="number"
-            inputMode="numeric"
-            min={0}
+            type="text" inputMode="decimal"
             value={cups}
-            onChange={(e) => setCups(e.target.value)}
+            onChange={(e) => setCups(e.target.value.replace(/\D/g, ""))}
           />
           <Input
             label={PRICING_LABELS.defaultProfit}
-            type="number"
-            inputMode="decimal"
-            min={0}
-            step="0.01"
+            type="text" inputMode="decimal"
             value={defaultProfit}
-            onChange={(e) => setDefaultProfit(e.target.value)}
+            onChange={(e) => setDefaultProfit(decimalText(e.target.value))}
             placeholder="เช่น 15"
           />
         </div>
@@ -131,7 +132,7 @@ export function OverheadsEditor({
         <p className="mt-1 text-xs text-rz-hint">
           รวมต่อเดือน:{" "}
           <span className="rz-tabular font-medium text-rz-text">
-            ฿{Number(monthlyTotal).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+            {formatMoney(monthlyTotal)}
           </span>
         </p>
         <ul className="mt-4 divide-y divide-rz-border">
@@ -143,11 +144,9 @@ export function OverheadsEditor({
                   : OVERHEAD_CATEGORY_LABELS[o.category]}
               </span>
               <input
-                type="number"
-                min={0}
-                step="0.01"
+                type="text" inputMode="decimal"
                 value={o.monthlyAmount}
-                onChange={(e) => setAmount(o.id, e.target.value)}
+                onChange={(e) => setAmount(o.id, decimalText(e.target.value))}
                 className={AMOUNT_INPUT_CLASS}
               />
               {o.category === "other" && (
@@ -173,12 +172,10 @@ export function OverheadsEditor({
               onChange={(e) => setNewOtherLabel(e.target.value)}
             />
             <Input
-              type="number"
-              min={0}
-              step="0.01"
+              type="text" inputMode="decimal"
               placeholder="จำนวนเงิน"
               value={newOtherAmount}
-              onChange={(e) => setNewOtherAmount(e.target.value)}
+              onChange={(e) => setNewOtherAmount(decimalText(e.target.value))}
             />
             <Button variant="secondary" onClick={addOther} disabled={!newOtherAmount}>
               + เพิ่มรายการ

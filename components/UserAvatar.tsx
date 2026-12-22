@@ -4,15 +4,13 @@ import { useState } from "react";
 import Image from "next/image";
 import { displayInitials } from "@/lib/user-display";
 
-const BRAND_LOGO_SRC = "/icons/icon-192.png";
-
 type Props = {
   name: string;
   avatarUrl?: string | null;
   size?: "sm" | "md" | "lg";
   ringClassName?: string;
-  /** When no avatar URL, show Rizance logo instead of name initials. */
-  brandFallback?: boolean;
+  /** ตัวอักษรเมื่อไม่มีรูป — ไม่ใส่ = อักษรย่อจาก name */
+  initials?: string;
 };
 
 const sizeClasses = {
@@ -26,7 +24,7 @@ export function UserAvatar({
   avatarUrl,
   size = "sm",
   ringClassName = "ring-rz-border",
-  brandFallback = false,
+  initials,
 }: Props) {
   const [imgFailed, setImgFailed] = useState(false);
   const showAvatar = Boolean(avatarUrl && !imgFailed);
@@ -47,17 +45,8 @@ export function UserAvatar({
           onError={() => setImgFailed(true)}
           unoptimized
         />
-      ) : brandFallback ? (
-        <Image
-          src={BRAND_LOGO_SRC}
-          alt=""
-          width={dim}
-          height={dim}
-          className="h-full w-full object-cover"
-          unoptimized
-        />
       ) : (
-        displayInitials(name)
+        (initials ?? displayInitials(name))
       )}
     </div>
   );

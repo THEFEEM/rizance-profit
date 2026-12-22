@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api-client";
@@ -109,12 +110,10 @@ export function CreateProjectForm() {
 
       <ProjectField
         label="งบตั้งต้น (฿)"
-        type="number"
+        type="text"
         inputMode="decimal"
-        min={0}
-        step="0.01"
         value={budgetTarget}
-        onChange={(e) => setBudgetTarget(e.target.value)}
+        onChange={(e) => setBudgetTarget(decimalText(e.target.value))}
         error={fieldErrors.budgetTarget}
       />
 

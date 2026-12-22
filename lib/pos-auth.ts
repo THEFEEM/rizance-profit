@@ -96,8 +96,16 @@ export async function requireManagerUnlock(
 export async function getPosSessionUser(userId: string): Promise<{
   id: string;
   shopName: string;
+  /** B3 (T14) — มีเลขภาษี → ใบเสร็จที่พิมพ์ต้องเขียนว่า "ไม่ใช่ใบกำกับภาษี" */
+  shopTaxId: string | null;
 } | null> {
-  const user = await findUserById(userId);
+  const [user, { rows }] = await Promise.all([
+    findUserById(userId),
+    pool.query<{ shop_tax_id: string | null }>(
+      `SELECT shop_tax_id FROM pos_shop_settings WHERE user_id = $1`,
+      [userId],
+    ),
+  ]);
   if (!user) return null;
-  return { id: user.id, shopName: user.shopName };
+  return { id: user.id, shopName: user.shopName, shopTaxId: rows[0]?.shop_tax_id ?? null };
 }

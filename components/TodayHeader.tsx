@@ -1,5 +1,6 @@
 import { Store } from "lucide-react";
 import { UserAvatar } from "@/components/UserAvatar";
+import { shopInitial } from "@/lib/user-display";
 
 export function TodayHeader({
   displayName,
@@ -28,11 +29,12 @@ export function TodayHeader({
     <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-3">
       <div className="flex min-w-0 items-center gap-3">
         <UserAvatar
+          key={avatarUrl ?? "initials"}
           name={displayName}
           avatarUrl={avatarUrl}
           size="sm"
           ringClassName={ringColor}
-          brandFallback
+          initials={mode === "personal" ? undefined : shopInitial(displayName)}
         />
         <div className="min-w-0">
           <p className="truncate text-sm font-medium text-rz-text">{displayName}</p>

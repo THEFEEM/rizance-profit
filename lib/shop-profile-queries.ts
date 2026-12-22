@@ -48,6 +48,20 @@ type Row = {
   shop_tax_id: string | null;
 };
 
+/** B7 (T14) — โลโก้ร้านสำหรับหัวจอทุกหน้า · อ่านไม่ได้ = ใช้ตัวอักษรแรกของชื่อร้าน (หัวจอห้ามทำทั้งแอปล่ม) */
+export async function getShopLogoUrl(userId: string): Promise<string | null> {
+  try {
+    const { rows } = await pool.query<{ brand_logo_url: string | null }>(
+      `SELECT brand_logo_url FROM pos_shop_settings WHERE user_id = $1`,
+      [userId],
+    );
+    return rows[0]?.brand_logo_url ?? null;
+  } catch (err) {
+    console.error("[shop-logo] load failed", { userId, err });
+    return null;
+  }
+}
+
 export async function getShopProfile(userId: string): Promise<ShopProfile | null> {
   const { rows } = await pool.query<Row>(
     `SELECT u.shop_name, s.brand_logo_url, s.shop_address, s.shop_phone, s.shop_tax_id

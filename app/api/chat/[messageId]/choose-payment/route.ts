@@ -112,6 +112,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ messageId:
       note: p.note,
       entryDate: p.entryDate,
       confidence: p.confidence,
+      askCategory: p.askCategory,
     };
     const updated = await client.query<{ id: string; created_at: Date | string; content: string | null }>(
       `UPDATE chat_messages

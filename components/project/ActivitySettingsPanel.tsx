@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api-client";
@@ -72,9 +73,10 @@ export function ActivitySettingsPanel({
           <ProjectField label="ชื่อกิจกรรม" value={name} onChange={(e) => setName(e.target.value)} />
           <ProjectField
             label="งบกิจกรรม (฿)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={budgetTarget}
-            onChange={(e) => setBudgetTarget(e.target.value)}
+            onChange={(e) => setBudgetTarget(decimalText(e.target.value))}
           />
           <div className="grid grid-cols-2 gap-3">
             <ProjectField type="date" label="วันเริ่ม" value={startDate} onChange={(e) => setStartDate(e.target.value)} />

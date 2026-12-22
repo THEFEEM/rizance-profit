@@ -64,6 +64,7 @@ async function askPaymentMethod(userId: string, parsed: ParsedEntry & { kind: "i
       note: parsed.note,
       entryDate,
       confidence: parsed.confidence,
+      askCategory: parsed.askCategory,
     },
     sourceText,
   };
@@ -127,6 +128,7 @@ async function askScope(userId: string, parsed: ParsedEntry & { amount: number }
       entryDate: parsed.entryDate ?? today(),
       paymentMethod: parsed.paymentMethod,
       confidence: parsed.confidence,
+      askCategory: parsed.askCategory,
     },
     sourceText,
   };
@@ -210,6 +212,7 @@ async function recordEntry(
     note: parsed.note,
     entryDate,
     confidence: parsed.confidence,
+    askCategory: parsed.askCategory,
   };
 
   return insertChatMessage(userId, {

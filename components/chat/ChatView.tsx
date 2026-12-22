@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTh } from "@/lib/date";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
@@ -354,6 +355,7 @@ export function ChatView({
                   ...m.cardData,
                   category: res.data.category,
                   categoryLabel: res.data.categoryLabel,
+                  askCategory: undefined,
                 },
               }
             : m,
@@ -690,7 +692,7 @@ export function ChatView({
               ถาม Rizq หรือสแกนสลิป 1 เครดิต · สแกนใบเสร็จ 2 เครดิต
             </p>
             <p className="text-xs text-rz-muted">
-              เติมวันที่ {new Date(freeMonthly.resetsAt).toLocaleDateString("th-TH", { timeZone: "Asia/Bangkok" })}
+              เติมวันที่ {formatDateTh(freeMonthly.resetsAt)}
             </p>
             {freeMonthly.remaining <= freeMonthly.total * 0.2 && (
               <p className="mt-2">
@@ -703,7 +705,7 @@ export function ChatView({
         {legacyPass && (
           <p className="rounded-xl border border-rz-border bg-rz-card p-3 text-sm text-rz-text">
             Event Pass เดิม · ถามได้อีก {legacyPass.remainingChats} ครั้ง · หมดอายุ{" "}
-            {new Date(legacyPass.expiresAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}
+            {formatDateTh(legacyPass.expiresAt)}
           </p>
         )}
         {messages.length === 0 && <ChatEmptyState />}

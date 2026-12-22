@@ -169,6 +169,16 @@ export function formatDateLabel(date: string): string {
   return `${THAI_WEEKDAY_ABBR[weekday]} ${d} ${THAI_MONTH_SHORT[m - 1]} ${toBuddhistYear(y)}`;
 }
 
+/**
+ * B8/S3 (T14) — วันที่แบบเดียวทั้งแอป: "22 ธ.ค. 2569"
+ * รับ "YYYY-MM-DD" (วันที่ของรายการ) หรือ ISO timestamp (แปลงเป็นเวลาไทยก่อน)
+ */
+export function formatDateTh(value: string): string {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : todayAt(new Date(value));
+  const [y, m, d] = date.split("-").map(Number);
+  return `${d} ${THAI_MONTH_SHORT[m - 1]} ${toBuddhistYear(y)}`;
+}
+
 /** Single-letter Thai weekday (อา จ อ พ พฤ ศ ส) for chart axis labels. */
 const THAI_WEEKDAY_SHORT = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"] as const;
 

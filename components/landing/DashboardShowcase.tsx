@@ -3,7 +3,7 @@ import { sectionPad, sectionSub, sectionTitle, wrap } from "./shared/ui";
 const totals = [
   { label: "รายรับ", amount: "฿3,200", tone: "text-rz-text" },
   { label: "รายจ่าย", amount: "฿1,280", tone: "text-rz-text" },
-  { label: "รายรับหักรายจ่าย", amount: "฿1,920", tone: "text-rz-green" },
+  { label: "กำไร", amount: "฿1,920", tone: "text-rz-green" },
 ];
 
 export function DashboardShowcase() {

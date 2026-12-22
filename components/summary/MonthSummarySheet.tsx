@@ -160,7 +160,7 @@ export function MonthSummarySheet({
 
               <p className="mt-6 text-center">
                 <Link
-                  href={`/summary/monthly?mode=monthly&month=${month}`}
+                  href={`/summary?period=month&month=${month}`}
                   className="text-sm font-medium text-rz-green active:opacity-90"
                   onClick={onClose}
                 >

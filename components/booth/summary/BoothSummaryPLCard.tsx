@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { ReceiptIcon } from "@/components/booth/summary/icons";
 import { formatMoney, moneySign } from "@/lib/money";
 import type { BoothSummary } from "@/types/booth";
@@ -60,9 +61,7 @@ export function BoothSummaryPLCard({
               </span>
             </span>
           )}
-          <span className="shrink-0 text-rz-hint" aria-hidden>
-            {open ? "▾" : "▸"}
-          </span>
+          <ChevronRight className={`h-6 w-6 shrink-0 text-rz-muted transition-transform ${open ? "rotate-90" : ""}`} strokeWidth={2} aria-hidden />
         </button>
 
         {open && (

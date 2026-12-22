@@ -1,5 +1,6 @@
 "use client";
 
+import { askConfirm } from "@/components/ui/AskSheet";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch } from "@/lib/api-client";
@@ -63,7 +64,9 @@ export function TeamEditor({ branches, members }: { branches: { id: string; name
       <p className="text-sm text-rz-muted">{member.accepted ? "เปิดใช้งานแล้ว" : "รอตอบรับ"} · {branches.filter(branch => member.branch_ids.includes(branch.id)).map(branch => branch.name).join(", ") || "ไม่มีสาขาที่เปิดใช้งาน"}</p>
       <div className="flex gap-4">
         <button type="button" className="min-h-11 underline" onClick={() => { setEmail(member.email); setBranchIds(member.branch_ids.filter(id => branches.some(branch => branch.id === id))); setCode(null); }}>แก้สาขา / ออกรหัสใหม่</button>
-        <button type="button" className="min-h-11 underline" disabled={busy} onClick={() => { if (window.confirm(`ยกเลิกสิทธิ์ของ ${member.email}?`)) void update({ action: "revoke", id: member.id }); }}>ยกเลิกสิทธิ์</button>
+        <button type="button" className="min-h-11 underline" disabled={busy} onClick={async () => {
+          if (await askConfirm({ title: "ยกเลิกสิทธิ์ของคนนี้?", body: member.email, confirmLabel: "ยกเลิกสิทธิ์", cancelLabel: "ไม่ยกเลิก", danger: true })) void update({ action: "revoke", id: member.id });
+        }}>ยกเลิกสิทธิ์</button>
       </div>
     </div>)}
   </div>;

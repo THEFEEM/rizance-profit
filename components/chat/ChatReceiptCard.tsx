@@ -1,7 +1,9 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { formatMoney } from "@/lib/format";
+import { formatDateTh } from "@/lib/date";
+import { formatMoneyShort } from "@/lib/money";
 import {
   CATEGORY_LABELS,
   RECEIPT_ITEM_CATEGORY_KEYS,
@@ -203,7 +205,7 @@ function ReadItemRow({
             </div>
           </div>
           <span className="rz-tabular shrink-0 text-sm text-rz-text">
-            {formatMoney(item.amount)}
+            {formatMoneyShort(item.amount)}
           </span>
           {editable && (
             <button
@@ -255,12 +257,9 @@ function EditItemRow({
           placeholder="รายการ"
         />
         <input
-          type="number"
-          inputMode="decimal"
-          step="0.01"
-          min="0.01"
+          type="text" inputMode="decimal"
           value={editAmount}
-          onChange={(e) => onAmountChange(e.target.value)}
+          onChange={(e) => onAmountChange(decimalText(e.target.value))}
           disabled={saving}
           className={`${INPUT_CLASS} rz-tabular`}
           placeholder="จำนวนเงิน"
@@ -484,7 +483,7 @@ export function ChatReceiptCard({
             {STATUS_LABELS[card.status]}
           </span>
         </div>
-        <p className="mt-1 text-xs text-rz-hint">{card.entryDate}</p>
+        <p className="mt-1 text-xs text-rz-hint">{formatDateTh(card.entryDate)}</p>
         {showPayment && isPending ? (
           <div className="mt-2 flex items-center gap-2">
             <div className="flex rounded-lg border-[0.5px] border-[#243049] p-0.5">
@@ -516,13 +515,13 @@ export function ChatReceiptCard({
         <div className="mt-2 flex items-baseline justify-between gap-3">
           <span className="text-xs text-rz-muted">{card.items.length} รายการ</span>
           <span className="rz-tabular text-lg font-medium text-rz-text">
-            {formatMoney(card.totalAmount)}
+            {formatMoneyShort(card.totalAmount)}
           </span>
         </div>
         {itemsMismatch && (
           <p className="mt-2 text-xs" style={{ color: "#F87171" }}>
-            ยอดรวมรายการ ({formatMoney(card.itemsSum)}) ไม่ตรงกับยอดใบเสร็จ (
-            {formatMoney(card.totalAmount)})
+            ยอดรวมรายการ ({formatMoneyShort(card.itemsSum)}) ไม่ตรงกับยอดใบเสร็จ (
+            {formatMoneyShort(card.totalAmount)})
           </p>
         )}
         {card.confidence === "low" && (

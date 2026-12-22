@@ -1,4 +1,5 @@
 import { forwardRef, useId } from "react";
+import { ThaiDateInput } from "@/components/ui/ThaiDateInput";
 
 type Props = React.InputHTMLAttributes<HTMLInputElement> & {
   label?: string;
@@ -22,6 +23,10 @@ export const EntryField = forwardRef<HTMLInputElement, Props>(function EntryFiel
         ? "focus:border-rz-purple"
         : "focus:border-rz-green";
 
+  const fieldClass = `tap-target w-full rounded-[11px] border-[0.5px] bg-rz-card px-[13px] py-[13px] text-sm text-rz-text outline-none transition-colors placeholder:text-rz-placeholder ${focusBorder} ${
+      error ? "border-rz-red" : "border-rz-border"
+    } ${className}`;
+
   return (
     <div className="w-full">
       {label && (
@@ -29,15 +34,24 @@ export const EntryField = forwardRef<HTMLInputElement, Props>(function EntryFiel
           {label}
         </label>
       )}
-      <input
-        ref={ref}
-        id={inputId}
-        className={`tap-target w-full rounded-[11px] border-[0.5px] bg-rz-card px-[13px] py-[13px] text-sm text-rz-text outline-none transition-colors placeholder:text-rz-placeholder ${focusBorder} ${
-          error ? "border-rz-red" : "border-rz-border"
-        } ${className}`}
-        aria-invalid={error ? true : undefined}
-        {...props}
-      />
+      {props.type === "date" ? (
+        <ThaiDateInput
+          ref={ref}
+          id={inputId}
+          className={fieldClass}
+          aria-invalid={error ? true : undefined}
+          {...props}
+          type="date"
+        />
+      ) : (
+        <input
+          ref={ref}
+          id={inputId}
+          className={fieldClass}
+          aria-invalid={error ? true : undefined}
+          {...props}
+        />
+      )}
       {error && <p className="mt-1 text-xs text-rz-red">{error}</p>}
     </div>
   );

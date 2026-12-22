@@ -9,6 +9,8 @@ export type ChatCardData = {
   confidence: "low" | "medium" | "high";
   /** C7 (T10) — ผู้ใช้กด "ถูกต้อง" แล้ว (การ์ดพับเหลือสรุป) */
   confirmed?: boolean;
+  /** B6 (T14) — Rizq ไม่แน่ใจว่า วัตถุดิบ หรือ อุปกรณ์ → การ์ดมีปุ่ม 2 ตัวเลือก (เลือกแล้วหายไป) */
+  askCategory?: boolean;
 };
 
 export type ReceiptLineItem = {
@@ -57,6 +59,7 @@ export type ChatPaymentChoiceCardData = {
     note: string | null;
     entryDate: string;
     confidence: "low" | "medium" | "high";
+    askCategory?: boolean;
   };
   /** ข้อความเดิมของผู้ใช้ — ใช้เติมช่องพิมพ์เมื่อกด "แยก" */
   sourceText: string | null;
@@ -107,6 +110,7 @@ export type ChatScopeChoiceCardData = {
     entryDate: string;
     paymentMethod: "cash" | "transfer" | null;
     confidence: "low" | "medium" | "high";
+    askCategory?: boolean;
   };
   sourceText: string | null;
 };

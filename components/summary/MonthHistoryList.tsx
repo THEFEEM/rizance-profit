@@ -17,7 +17,7 @@ export function MonthHistoryList({
 
   return (
     <div className="mt-6">
-      <h2 className="px-4 pb-2 text-sm font-medium text-rz-muted">เดือนก่อนหน้า</h2>
+      <h2 className="px-4 pb-2 text-sm font-medium text-rz-text">เดือนก่อนหน้า</h2>
       <ul className="mx-4 divide-y divide-rz-border overflow-hidden rounded-[14px] border-[0.5px] border-rz-border bg-rz-card">
         {rows.map((m) => {
           const sign = moneySign(m.profit);
@@ -26,7 +26,7 @@ export function MonthHistoryList({
           return (
             <li key={m.month}>
               <Link
-                href={`/summary/monthly?mode=monthly&month=${m.month}`}
+                href={`/summary?period=month&month=${m.month}`}
                 className="tap-target flex items-center justify-between gap-2 px-4 py-3.5 active:bg-rz-elevated"
               >
                 <span className="text-sm font-medium text-rz-text">

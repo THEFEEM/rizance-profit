@@ -9,9 +9,7 @@ import {
   listSavingsTransactions,
 } from "@/lib/personal-queries";
 import {
-  formatDayShort,
   formatPeriodRangeLabel,
-  formatWeekdayShortThai,
   periodRange,
 } from "@/lib/date";
 import { toCents } from "@/lib/money";
@@ -119,10 +117,8 @@ export async function PersonalStatsSummary({
   const incomeEntries = groupEntriesByCategory(periodIncomes);
   const expenseEntries = groupEntriesByCategory(periodExpenses);
 
-  const useWeekdayLabels = period === "last_7";
   const chartData = dailySeries.map((p) => ({
     date: p.date,
-    label: useWeekdayLabels ? formatWeekdayShortThai(p.date) : formatDayShort(p.date),
     expense: Number(p.expense),
     expenseDisplay: p.expense,
   }));

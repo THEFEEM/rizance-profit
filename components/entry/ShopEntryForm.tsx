@@ -70,6 +70,7 @@ function countDefaultCategories(entries: (Income | Expense)[]) {
 
 export function ShopEntryForm({
   initialTab,
+  initialExpenseCategory = "materials",
   initialCategories,
   incomes,
   expenses,
@@ -77,6 +78,7 @@ export function ShopEntryForm({
   currency = "THB",
 }: {
   initialTab?: string | null;
+  initialExpenseCategory?: string;
   initialCategories: ShopCategory[];
   incomes: Income[];
   expenses: Expense[];
@@ -111,7 +113,7 @@ export function ShopEntryForm({
   const [incomeNote, setIncomeNote] = useState("");
   const [incomeDate, setIncomeDate] = useState(today());
 
-  const [expenseCategory, setExpenseCategory] = useState<string>("materials");
+  const [expenseCategory, setExpenseCategory] = useState<string>(initialExpenseCategory);
   const [expensePaymentMethod, setExpensePaymentMethod] = useState<PaymentMethod>("cash");
   const [expenseNote, setExpenseNote] = useState("");
   const [expenseDate, setExpenseDate] = useState(today());

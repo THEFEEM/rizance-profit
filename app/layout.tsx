@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import RegisterSW from "@/components/pwa/RegisterSW";
+import { AskSheetHost } from "@/components/ui/AskSheet";
 import { getAppUrl } from "@/lib/env";
 import "./globals.css";
 
@@ -61,6 +62,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col">
         <RegisterSW />
         {children}
+        <AskSheetHost />
       </body>
     </html>
   );

@@ -36,6 +36,7 @@ const LABELS: Record<string, string> = {
   cashier_pin_cleared: "ลบ PIN คนขาย",
   cashier_pin_failed: "ใส่ PIN คนขายผิด",
   cashier_signed_in: "เข้ากะคนขาย",
+  pos_orders_closed_paid: "ปิดออเดอร์ที่จ่ายแล้ว",
   partner_created: "เพิ่มหุ้นส่วน",
   partner_updated: "แก้หุ้นส่วน",
   purchase_received: "รับของเข้า",
@@ -69,6 +70,8 @@ function summarize(action: string, d: Record<string, unknown>): string {
       return `${KIND_TH[String(d.kind)] ?? ""} ${money(d.amount)} · ${d.note || d.category || ""} · วันที่ ${d.entryDate ?? ""}`;
     case "entry_updated":
       return `${KIND_TH[String(d.kind)] ?? ""} ${money(d.amountBefore)} → ${money(d.amountAfter)}${d.source === "rizq" ? " (Rizq)" : ""}`;
+    case "pos_orders_closed_paid":
+      return `${d.count ?? 0} ออเดอร์`;
     case "cashier_pin_set":
     case "cashier_pin_cleared":
     case "cashier_pin_failed":

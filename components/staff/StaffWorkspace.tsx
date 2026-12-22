@@ -1,11 +1,14 @@
 "use client";
 
+import { ThaiDateInput } from "@/components/ui/ThaiDateInput";
+import { decimalText } from "@/lib/decimal-text";
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Home, Plus, Sparkles } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { expenseCategoryLabel, EXPENSE_CATEGORY_KEYS, incomeCategoryLabel, INCOME_CATEGORY_KEYS } from "@/lib/expense-categories";
-import { formatMoney } from "@/lib/format";
+import { formatDateTh } from "@/lib/date";
+import { formatMoneyShort } from "@/lib/money";
 
 type Draft = { kind: "income" | "expense"; amount: string; paymentMethod: string; category: string; note: string; entryDate: string };
 type Branch = { id: string; name: string; shop_name: string };
@@ -92,8 +95,8 @@ export function StaffWorkspace({ email, branches, entries, initialDate }: { emai
         <h2 className="font-semibold">รายการที่ฉันบันทึกล่าสุด</h2>
         {!entries.length && <p className="text-rz-muted">ยังไม่มีรายการ กด ＋ เพื่อเริ่มจด</p>}
         {entries.map(entry => <div key={entry.id} className="rounded-xl bg-rz-elevated p-3">
-          <p>{entry.note || (entry.kind === "income" ? "รายรับ" : "รายจ่าย")} · ฿{formatMoney(entry.amount)}</p>
-          <p className="text-sm text-rz-muted">{entry.branch} · {entry.entry_date}</p>
+          <p>{entry.note || (entry.kind === "income" ? "รายรับ" : "รายจ่าย")} · {formatMoneyShort(entry.amount)}</p>
+          <p className="text-sm text-rz-muted">{entry.branch} · {formatDateTh(entry.entry_date)}</p>
         </div>)}
       </section>}
       {tab === "entry" && <form className="space-y-3" onSubmit={event => void submit(event, "record")}>
@@ -101,14 +104,14 @@ export function StaffWorkspace({ email, branches, entries, initialDate }: { emai
         <label className="block">ประเภท<select className={field} value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value === "income" ? "income" : "expense", category: event.target.value === "income" ? "other_income" : "expense_misc" })}>
           <option value="expense">รายจ่าย</option><option value="income">รายรับ</option>
         </select></label>
-        <label className="block">จำนวนเงิน<input className={field} type="number" inputMode="decimal" min="0.01" step="0.01" value={draft.amount} onChange={event => setDraft({ ...draft, amount: event.target.value })} required /></label>
+        <label className="block">จำนวนเงิน<input className={field} type="text" inputMode="decimal" value={draft.amount} onChange={event => setDraft({ ...draft, amount: decimalText(event.target.value) })} required /></label>
         <label className="block">หมวด<select className={field} value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value })}>
           {(draft.kind === "income" ? INCOME_CATEGORY_KEYS : EXPENSE_CATEGORY_KEYS).map(category => <option key={category} value={category}>{(draft.kind === "income" ? incomeCategoryLabel : expenseCategoryLabel)(category)}</option>)}
         </select></label>
         <label className="block">ช่องทางชำระเงิน<select className={field} value={draft.paymentMethod} onChange={event => setDraft({ ...draft, paymentMethod: event.target.value })} required>
           <option value="">เลือกช่องทาง</option><option value="cash">เงินสด</option><option value="transfer">เงินโอน</option>
         </select></label>
-        <label className="block">วันที่<input className={field} type="date" value={draft.entryDate} onChange={event => setDraft({ ...draft, entryDate: event.target.value })} required /></label>
+        <label className="block">วันที่<ThaiDateInput className={field} value={draft.entryDate} onChange={event => setDraft({ ...draft, entryDate: event.target.value })} required /></label>
         <label className="block">หมายเหตุ<input className={field} maxLength={255} value={draft.note} onChange={event => setDraft({ ...draft, note: event.target.value })} /></label>
         <button className={button} disabled={busy || !branchId}>บันทึกรายการ</button>
       </form>}

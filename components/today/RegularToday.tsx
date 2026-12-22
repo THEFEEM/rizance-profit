@@ -34,7 +34,7 @@ export async function RegularToday({ user }: { user: User }) {
     computeShopOnHand(user.id),
     shopSplitProfit(user.id, date, date),
     shopMemberProfitWithdrawable(user.id),
-    // B1 (T2) — กำไรขั้นต้นจาก POS เดือนนี้ (แยกจากรายรับหักรายจ่าย ไม่กระทบส่วนแบ่งหุ้นส่วน)
+    // B1 (T2) — กำไรขั้นต้นจาก POS เดือนนี้ (แยกจากกำไร = รายรับ − รายจ่าย ไม่กระทบส่วนแบ่งหุ้นส่วน)
     posGrossProfit(user.id, monthRange(currentMonth()).start, date),
   ]);
 
@@ -82,7 +82,7 @@ export async function RegularToday({ user }: { user: User }) {
         transferOnHand={transferOnHand}
         currency={user.currency}
         salesLabel="ยอดขายเดือนนี้"
-        profitLabel="รายรับหักรายจ่าย เดือนนี้"
+        profitLabel="กำไรเดือนนี้"
       />
 
       <PosGrossProfitCard data={posGross} currency={user.currency} periodLabel="เดือนนี้" />

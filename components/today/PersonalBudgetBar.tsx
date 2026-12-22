@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatMoney, toCents, centsToDecimalString } from "@/lib/money";
@@ -70,10 +71,9 @@ export function PersonalBudgetBar({
           <p className="text-xs text-rz-muted">งบประมาณรายเดือน</p>
           <div className="mt-2 flex gap-2">
             <input
-              type="number"
-              inputMode="decimal"
+              type="text" inputMode="decimal"
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => setAmount(decimalText(e.target.value))}
               placeholder="เช่น 15000"
               className="min-w-0 flex-1 rounded-lg border-[0.5px] border-rz-border bg-rz-bg px-3 py-2 text-sm text-rz-text outline-none focus:border-rz-rose"
             />

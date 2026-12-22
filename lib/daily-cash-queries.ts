@@ -1,9 +1,9 @@
 import { pool } from "@/lib/db";
 import { notifyCashShortage } from "@/lib/pos-owner-alerts";
-import { businessDate } from "@/lib/date";
+import { businessDate, formatDateTh } from "@/lib/date";
 import { getDayCutoffHour } from "@/lib/pos-settings-queries";
 import { hashToken } from "@/lib/hr-employee-queries";
-import { centsToDecimalString, toCents } from "@/lib/money";
+import { centsToDecimalString, formatMoneyShort, toCents } from "@/lib/money";
 import { NotManagerError } from "@/lib/manager-duty-queries";
 
 /**
@@ -870,20 +870,16 @@ export async function cashHistoryByToken(
 
 // ═══ รายงานสำหรับส่ง LINE (คัดลอก) ══════════════════════════════
 
-const B = (v: string | null) =>
-  `฿${Number(v ?? 0).toLocaleString("th-TH", { maximumFractionDigits: 2 })}`;
+const B = (v: string | null) => formatMoneyShort(v ?? "0");
 
 /**
  * ข้อความรายงาน — สร้างจาก DailyCashView ก้อนเดียวกับที่ UI แสดง
  * ห้ามคำนวณอะไรใหม่ในนี้ (ไม่มี calculator ที่สอง) — แค่จัดรูป
  */
 export function buildCashReport(view: DailyCashView, shopName: string): string {
-  const [y, m, d] = view.businessDate.split("-");
-  const dateTh = `${Number(d)}/${m}/${Number(y) + 543}`;
-
   const lines: string[] = [
     `${shopName} — รายงานเงินสด`,
-    `วันที่ ${dateTh}`,
+    `วันที่ ${formatDateTh(view.businessDate)}`,
     "",
     `💵 เงินสดยกมา: ${B(view.openingCash)}`,
   ];

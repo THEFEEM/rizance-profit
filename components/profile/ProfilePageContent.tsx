@@ -12,6 +12,7 @@ import { ShopMemberEditor } from "@/components/shop/ShopMemberEditor";
 import { ShopProfileSection } from "@/components/profile/ShopProfileSection";
 import type { ShopProfile } from "@/lib/shop-profile-queries";
 import { UserAvatar } from "@/components/UserAvatar";
+import { shopInitial } from "@/lib/user-display";
 import { apiFetch } from "@/lib/api-client";
 import { CONTACT_CHANNELS } from "@/lib/contact-channels";
 import { SHOW_PARTNERS_SECTION } from "@/lib/feature-flags";
@@ -105,7 +106,18 @@ export function ProfilePageContent({
   return (
     <div className="px-4 pb-8 pt-4" data-context="profile">
       <div className="flex flex-col items-center text-center">
-        <UserAvatar name={profileLabel} avatarUrl={user.avatarUrl} size="lg" brandFallback />
+        {/* B7 (T14) — โหมดร้าน = โลโก้ร้าน (ไม่มี → ตัวอักษรแรกของชื่อร้าน) · รูปคนอยู่ในส่วน "บัญชีผู้ใช้" */}
+        {shopProfile ? (
+          <UserAvatar
+            key={shopProfile.logoUrl ?? "initials"}
+            name={shopProfile.shopName}
+            avatarUrl={shopProfile.logoUrl}
+            initials={shopInitial(shopProfile.shopName)}
+            size="lg"
+          />
+        ) : (
+          <UserAvatar name={profileLabel} avatarUrl={user.avatarUrl} size="lg" />
+        )}
 
         <div className="mt-4 w-full max-w-xs">
           {editing ? (
@@ -186,8 +198,9 @@ export function ProfilePageContent({
           <dl className="divide-y divide-rz-border text-sm">
             <div className="flex items-center justify-between gap-3 px-4 py-3">
               <dt className="text-rz-muted">{shopProfile ? "ชื่อผู้ใช้" : "ชื่อ"}</dt>
-              <dd className="truncate font-medium text-rz-text">
-                {shopProfile ? user.displayName || "—" : name}
+              <dd className="flex min-w-0 items-center gap-2 font-medium text-rz-text">
+                {shopProfile ? <UserAvatar name={user.displayName || user.email} avatarUrl={user.avatarUrl} size="sm" /> : null}
+                <span className="truncate">{shopProfile ? user.displayName || "—" : name}</span>
               </dd>
             </div>
             <div className="flex items-center justify-between gap-3 px-4 py-3">

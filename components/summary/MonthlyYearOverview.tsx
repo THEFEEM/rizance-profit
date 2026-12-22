@@ -28,7 +28,7 @@ export function MonthlyYearOverview({
 
   const chartData: MonthlyChartPoint[] = series.map((p) => ({
     month: p.month,
-    label: formatMonthShortThai(p.month),
+    label: formatMonthShortThai(p.month).replace(/\.$/, ""),
     income: Number(p.income),
     expense: Number(p.expense),
     incomeDisplay: p.income,
@@ -72,7 +72,7 @@ export function MonthlyYearOverview({
   return (
     <>
       <section className="mt-6 px-4">
-        <h2 className="mb-2.5 text-sm font-medium text-rz-text">กราฟรายเดือน ({year})</h2>
+        <h2 className="mb-2.5 text-sm font-medium text-rz-text">กราฟรายเดือน ปี {year + 543}</h2>
         <div className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card p-3">
           <MonthlyIncomeExpenseChart
             data={chartData}

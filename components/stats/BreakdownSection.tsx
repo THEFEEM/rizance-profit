@@ -17,12 +17,45 @@ export function BreakdownSection({
   );
 }
 
+/**
+ * S11 (T14) — แถบสัดส่วนแบบเดียวทั้งแอป
+ * บรรทัดบน: ชื่อ … ยอด · บรรทัดล่าง: แถบ + % ที่ปลายแถบเสมอ (กว้างคงที่ แถบทุกแถวยาวเท่ากัน)
+ */
+export function ProgressLine({
+  label,
+  amount,
+  percentage,
+  barClass,
+  amountClass,
+}: {
+  label: string;
+  amount: string;
+  percentage: number;
+  barClass: string;
+  amountClass: string;
+}) {
+  const pct = Math.min(100, Math.max(0, percentage));
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <span className="min-w-0 truncate font-medium text-rz-text">{label}</span>
+        <span className={`rz-tabular shrink-0 font-medium ${amountClass}`}>{amount}</span>
+      </div>
+      <div className="mt-1.5 flex items-center gap-2">
+        <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-rz-elevated">
+          <div className={`h-full rounded-full ${barClass}`} style={{ width: `${pct}%` }} />
+        </div>
+        <span className="w-9 shrink-0 text-right text-xs tabular-nums text-rz-hint">{pct.toFixed(0)}%</span>
+      </div>
+    </div>
+  );
+}
+
 export function ProgressBarRow({
   icon,
   label,
   amount,
   percentage,
-  currency = "THB",
   tone = "green",
 }: {
   /** ReactNode (Lucide / ProjectIconBox) — ไม่รับ emoji string อีกต่อไป */
@@ -30,7 +63,6 @@ export function ProgressBarRow({
   label: string;
   amount: string;
   percentage: number;
-  currency?: string;
   tone?: "green" | "red" | "amber" | "purple";
 }) {
   const barClass =
@@ -41,9 +73,6 @@ export function ProgressBarRow({
         : tone === "amber"
           ? "bg-rz-amber"
           : "bg-rz-purple";
-  const amountClass = tone === "red" ? "text-rz-red" : "text-rz-green";
-
-  const pct = Math.min(100, Math.max(0, percentage));
 
   return (
     <div className="flex items-center gap-3 px-4 py-3.5">
@@ -52,16 +81,13 @@ export function ProgressBarRow({
           {icon}
         </span>
       )}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2 text-sm">
-          <span className="truncate font-medium text-rz-text">{label}</span>
-          <span className="shrink-0 text-xs text-rz-hint">{pct.toFixed(0)}%</span>
-        </div>
-        <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-rz-elevated">
-          <div className={`h-full rounded-full ${barClass}`} style={{ width: `${pct}%` }} />
-        </div>
-      </div>
-      <span className={`shrink-0 text-sm font-medium rz-tabular ${amountClass}`}>{amount}</span>
+      <ProgressLine
+        label={label}
+        amount={amount}
+        percentage={percentage}
+        barClass={barClass}
+        amountClass={tone === "red" ? "text-rz-red" : "text-rz-green"}
+      />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalText } from "@/lib/decimal-text";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
@@ -132,11 +133,9 @@ export function RecipeEditor({
       <Input label={PRICING_LABELS.menu} value={name} onChange={(e) => setName(e.target.value)} />
       <Input
         label={PRICING_LABELS.desiredProfit + " (ต่อแก้ว, ไม่บังคับ)"}
-        type="number"
-        min={0}
-        step="0.01"
+        type="text" inputMode="decimal"
         value={desiredProfit}
-        onChange={(e) => setDesiredProfit(e.target.value)}
+        onChange={(e) => setDesiredProfit(decimalText(e.target.value))}
         placeholder="ใช้ค่าเริ่มต้นจากค่าใช้จ่ายร้าน"
       />
 

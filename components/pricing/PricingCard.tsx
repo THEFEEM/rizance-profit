@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTh } from "@/lib/date";
 import { Check, X } from "lucide-react";
 
 export type PricingFeature = {
@@ -59,11 +60,7 @@ export function PricingCard({
 
       {isActive && expiresAt && (
         <p className="mb-3 text-xs text-rz-muted">
-          หมดอายุ {new Date(expiresAt).toLocaleDateString("th-TH", {
-            day: "numeric",
-            month: "short",
-            year: "numeric",
-          })}
+          หมดอายุ {formatDateTh(expiresAt)}
         </p>
       )}
 

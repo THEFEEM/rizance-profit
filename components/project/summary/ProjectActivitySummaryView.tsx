@@ -4,7 +4,6 @@ import {
   groupProjectExpensesByCategory,
 } from "@/lib/project-stats";
 import { renderProjectFundingIcon } from "@/lib/project-category-icons";
-import { formatDayShort, formatWeekdayShortThai } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 import type { DailyExpensePoint } from "@/types";
 import type {
@@ -22,10 +21,9 @@ import { ProjectEntryList } from "@/components/project/ProjectEntryList";
 import { ActivitySummaryHeader } from "@/components/project/summary/ProjectSummaryHeader";
 import { ProjectAdvanceCreditorsSection } from "@/components/project/summary/ProjectAdvanceCreditorsSection";
 
-function chartDataFromSeries(series: DailyExpensePoint[], useWeekdayLabels: boolean) {
+function chartDataFromSeries(series: DailyExpensePoint[]) {
   return series.map((p) => ({
     date: p.date,
-    label: useWeekdayLabels ? formatWeekdayShortThai(p.date) : formatDayShort(p.date),
     expense: Number(p.expense),
     expenseDisplay: p.expense,
   }));
@@ -56,7 +54,6 @@ export function ProjectActivitySummaryView({
   const categoryEntries = groupProjectExpensesByCategory(expenses);
   const activityStatus = activity.status === "closed" ? "closed" : "active";
   const entryTotal = summary.incomeCount + summary.expenseCount;
-  const useWeekdayLabels = dailySeries.length > 0 && dailySeries.length <= 7;
 
   return (
     <div className="pb-8" data-context="project">
@@ -94,7 +91,7 @@ export function ProjectActivitySummaryView({
         <h2 className="mb-2.5 text-sm font-medium text-rz-text">รายจ่ายรายวัน</h2>
         <div className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card p-3">
           <DailyProfitChart
-            data={chartDataFromSeries(dailySeries, useWeekdayLabels)}
+            data={chartDataFromSeries(dailySeries)}
             currency={currency}
             mode="expense"
           />

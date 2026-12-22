@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiFetch } from "@/lib/api-client";
+import { formatDateTh } from "@/lib/date";
 import { PLAN_DISPLAY_NAMES } from "@/lib/subscription-plan";
 import type { SubscriptionPlan } from "@/lib/subscription-plan";
 
@@ -34,11 +35,19 @@ export function SubscriptionProfileSection() {
   /** E1 (T5) — ยกเลิกแพ็กเกจต้องกดยืนยันอีกชั้น */
   const [confirmCancel, setConfirmCancel] = useState(false);
 
-  useEffect(() => {
-    void apiFetch<SubscriptionStatus>("/api/subscription").then((res) => {
-      if (res.ok) setStatus(res.data);
-    });
+  /** B4 (T14) — โหลดไม่ได้ต้องบอก ห้ามเดาว่า "ฟรี" */
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoadError(null);
+    const res = await apiFetch<SubscriptionStatus>("/api/subscription");
+    if (res.ok) setStatus(res.data);
+    else setLoadError(res.message);
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   async function handleCancel() {
     setCancelBusy(true);
@@ -58,18 +67,48 @@ export function SubscriptionProfileSection() {
     setCancelMessage(res.message);
   }
 
-  const plan = status?.plan ?? "free";
+  if (!status) {
+    return (
+      <section className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card" aria-busy={!loadError}>
+        <h2 className="border-b-[0.5px] border-rz-border px-4 py-3 text-sm font-medium text-rz-text">
+          แพ็กเกจ
+        </h2>
+        {loadError ? (
+          <div className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+            <p className="text-rz-red" role="alert">โหลดแพ็กเกจไม่สำเร็จ ({loadError})</p>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="tap-target shrink-0 rounded-full border border-rz-border bg-rz-elevated px-4 py-2 text-sm text-rz-text"
+            >
+              ลองอีกครั้ง
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3 px-4 py-3 text-sm">
+            {["แพ็กเกจปัจจุบัน", "สถานะ", "เครดิต AI เดือนนี้"].map((label) => (
+              <div key={label} className="flex items-center justify-between gap-3">
+                <span className="text-rz-muted">{label}</span>
+                <span className="h-4 w-24 animate-pulse rounded bg-rz-border" aria-hidden />
+              </div>
+            ))}
+            <p className="sr-only" role="status">กำลังโหลด…</p>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  const plan = status.plan;
   const planLabel = PLAN_DISPLAY_NAMES[plan] ?? plan;
-  const credits = status?.tokenBudget?.creditsRemaining;
-  const monthly = status?.tokenBudget?.freeMonthly;
+  const credits = status.tokenBudget?.creditsRemaining;
+  const monthly = status.tokenBudget?.freeMonthly;
   const statusLabel =
-    status == null
-      ? "กำลังโหลด..."
-      : status.isExpired && plan !== "free"
-        ? "หมดอายุแล้ว"
-        : plan === "free"
-          ? "แพ็กเกจฟรี"
-          : "ใช้งานอยู่";
+    status.isExpired && plan !== "free"
+      ? "หมดอายุแล้ว"
+      : plan === "free"
+        ? "แพ็กเกจฟรี"
+        : "ใช้งานอยู่";
 
   return (
     <section className="rounded-[14px] border-[0.5px] border-rz-border bg-rz-card">
@@ -85,7 +124,7 @@ export function SubscriptionProfileSection() {
           <span className="text-rz-muted">สถานะ</span>
           <span className="text-rz-text">{statusLabel}</span>
         </div>
-        {status?.isExpired && plan === "free" && (
+        {status.isExpired && plan === "free" && (
           <p className="text-xs text-rz-muted">แพ็กเกจเดิมหมดอายุแล้ว ตอนนี้ใช้แพ็กเกจฟรี</p>
         )}
         {monthly ? (
@@ -93,7 +132,7 @@ export function SubscriptionProfileSection() {
             <p>เครดิต AI เดือนนี้ {monthly.remaining}/{monthly.total}</p>
             <p className="text-xs text-rz-muted">
               เครดิตกองเดียวสำหรับถาม Rizq และสแกน · เติมวันที่{" "}
-              {new Date(monthly.resetsAt).toLocaleDateString("th-TH", { timeZone: "Asia/Bangkok" })}
+              {formatDateTh(monthly.resetsAt)}
             </p>
           </div>
         ) : credits && (
@@ -108,15 +147,11 @@ export function SubscriptionProfileSection() {
             </div>
           </>
         )}
-        {status?.expiresAt && !status.isExpired && (
+        {status.expiresAt && !status.isExpired && (
           <div className="flex items-center justify-between gap-3">
             <span className="text-rz-muted">หมดอายุ</span>
             <span className="text-rz-text">
-              {new Date(status.expiresAt).toLocaleDateString("th-TH", {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              })}
+              {formatDateTh(status.expiresAt)}
             </span>
           </div>
         )}
@@ -130,13 +165,13 @@ export function SubscriptionProfileSection() {
           </Link>
         </div>
 
-        {(plan === "business" || plan === "personal_plus") && !status?.isExpired && (
+        {(plan === "business" || plan === "personal_plus") && !status.isExpired && (
           confirmCancel ? (
             <div className="rounded-xl border-[0.5px] border-rz-red/40 bg-rz-elevated p-3 text-xs" role="alertdialog" aria-label="ยืนยันยกเลิกแพ็กเกจ">
               <p className="text-rz-text">
                 ยกเลิกแพ็กเกจ {planLabel}? ใช้ต่อได้จนสิ้นรอบบิล
-                {status?.expiresAt
-                  ? ` (${new Date(status.expiresAt).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "numeric" })})`
+                {status.expiresAt
+                  ? ` (${formatDateTh(status.expiresAt)})`
                   : ""}{" "}
                 แล้วกลับเป็นแพ็กเกจฟรี ข้อมูลไม่หาย
               </p>

@@ -56,13 +56,13 @@ export function SummaryRows({
         <Row
           label={labels.income}
           value={formatMoney(income, currency)}
-          valueClass="text-rz-text"
+          valueClass="text-rz-green"
           labelClass="text-rz-muted"
         />
         <Row
           label={labels.expense}
           value={formatMoney(expense, currency)}
-          valueClass="text-rz-text"
+          valueClass="text-rz-red"
           labelClass="text-rz-muted"
         />
         <Row
@@ -70,6 +70,7 @@ export function SummaryRows({
           value={formatMoney(profit, currency)}
           valueClass={`text-lg font-medium ${profitColor}`}
           labelClass="text-rz-text"
+          hint="รายรับ − รายจ่าย"
           bold
         />
       </div>
@@ -82,9 +83,11 @@ function Row({
   value,
   valueClass,
   labelClass = "text-slate-500",
+  hint,
   bold = false,
 }: {
   label: string;
+  hint?: string;
   value: string;
   valueClass: string;
   labelClass?: string;
@@ -92,7 +95,10 @@ function Row({
 }) {
   return (
     <div className="flex items-center justify-between py-4">
-      <span className={`text-sm ${bold ? "font-medium text-rz-text" : labelClass}`}>{label}</span>
+      <span className={`text-sm ${bold ? "font-medium text-rz-text" : labelClass}`}>
+        {label}
+        {hint ? <span className="block text-[11px] font-normal text-rz-hint">{hint}</span> : null}
+      </span>
       <span className={`rz-tabular text-sm font-medium ${valueClass}`}>{value}</span>
     </div>
   );

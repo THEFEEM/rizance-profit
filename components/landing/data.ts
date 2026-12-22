@@ -24,8 +24,8 @@ import { SHOW_ORG_MODE, SHOW_PERSONAL_MODE } from "@/lib/feature-flags";
 
 export const EXAMPLES: ChatExample[] = [
   { user: "ขายกาแฟ 3 แก้ว 150 บาท", kind: "รายรับ", cat: "เครื่องดื่ม", amount: "+฿150", sign: "pos" },
-  { user: "ซื้อนมสด 2 ลัง 640 บาท", kind: "รายจ่าย", cat: "วัตถุดิบ", amount: "-฿640", sign: "neg" },
-  { user: "ค่าเช่าที่บูธวันนี้ 300", kind: "รายจ่าย", cat: "ค่าเช่า", amount: "-฿300", sign: "neg" },
+  { user: "ซื้อนมสด 2 ลัง 640 บาท", kind: "รายจ่าย", cat: "วัตถุดิบ", amount: "−฿640", sign: "neg" },
+  { user: "ค่าเช่าที่บูธวันนี้ 300", kind: "รายจ่าย", cat: "ค่าเช่า", amount: "−฿300", sign: "neg" },
 ];
 
 /**

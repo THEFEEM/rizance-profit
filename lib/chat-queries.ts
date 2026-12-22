@@ -272,7 +272,7 @@ export async function updateChatCardCategory(
      SET card_data = jsonb_set(
        jsonb_set(card_data, '{category}', $3::jsonb),
        '{categoryLabel}', $4::jsonb
-     )
+     ) - 'askCategory'
      WHERE id = $1 AND user_id = $2`,
     [messageId, userId, JSON.stringify(category), JSON.stringify(categoryLabel)],
   );

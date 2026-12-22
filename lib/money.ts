@@ -60,7 +60,7 @@ export function moneySign(value: string | number): -1 | 0 | 1 {
 }
 
 /**
- * Format a decimal money string for display: "฿1,210.00", "-฿640.00".
+ * Format a decimal money string for display: "฿1,210.00", "−฿640.00" (S5 · T14 — ขีดยาว U+2212 ทั้งแอป).
  * Grouping uses Intl on the integer/fraction parts (not on a float).
  */
 export function formatMoney(value: string | number, currency = "THB"): string {
@@ -70,12 +70,17 @@ export function formatMoney(value: string | number, currency = "THB"): string {
   const whole = Math.floor(abs / 100);
   const frac = String(abs % 100).padStart(2, "0");
   const grouped = new Intl.NumberFormat("en-US").format(whole);
-  return `${negative ? "-" : ""}${currencySymbol(currency)}${grouped}.${frac}`;
+  return `${negative ? "−" : ""}${currencySymbol(currency)}${grouped}.${frac}`;
 }
 
-/** Compact display for inline lines, signed with + / −: "+ ฿420.00". */
+/** แบบสั้น — ตัด ".00" ออก: "฿640", "−฿75", "฿85.50" (การ์ด Rizq · กล่องตัวเลขบนกราฟ) */
+export function formatMoneyShort(value: string | number, currency = "THB"): string {
+  return formatMoney(value, currency).replace(/\.00$/, "");
+}
+
+/** Compact display for inline lines, signed with + / −: "+฿420.00". */
 export function formatSigned(value: string | number, currency = "THB"): string {
   const cents = toCents(value);
-  const sign = cents < 0 ? "− " : "+ ";
+  const sign = cents < 0 ? "−" : "+";
   return `${sign}${formatMoney(centsToDecimalString(Math.abs(cents)), currency)}`;
 }
