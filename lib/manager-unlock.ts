@@ -101,3 +101,8 @@ export function managerCookieOptions(host: string) {
 export function clearManagerCookieOptions(host: string) {
   return { ...base(host), maxAge: 0 };
 }
+
+/** A9 (T13) — ให้คุกกี้คนขาย (pos-cashier) ใช้แฟล็ก/โดเมนชุดเดียวกัน */
+export function sharedCookieBase(host: string) {
+  return base(host);
+}

@@ -11,6 +11,7 @@ import {
   updateExpenseAmountNote,
   updateIncomeAmountNote,
 } from "@/lib/queries";
+import { auditEntryChange } from "@/lib/pos-owner-alerts";
 import { getCurrentUser } from "@/lib/session";
 
 /** ทศนิยมไม่เกิน 2 ตำแหน่ง · ไม่เกิน 9,999,999,999.99 (ตรงกับ validation ของฟอร์มจด) */
@@ -90,8 +91,20 @@ export async function PATCH(
     return NextResponse.json({ error: { message: "Entry not found" } }, { status: 404 });
   }
 
+  const before = msg.cardData as ChatCardData;
+  // A10 (T13) — บันทึกว่าแก้อะไร (หน้า "บันทึกย้อนหลัง")
+  await auditEntryChange(user.id, "entry_updated", {
+    entryId: msg.entryId,
+    kind: msg.entryKind,
+    source: "rizq",
+    amountBefore: before.amount,
+    amountAfter: normalized,
+    noteBefore: before.note,
+    noteAfter: noteText,
+  });
+
   const card: ChatCardData = {
-    ...(msg.cardData as ChatCardData),
+    ...before,
     amount: normalized,
     note: noteText,
   };

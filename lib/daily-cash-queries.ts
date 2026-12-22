@@ -1,4 +1,5 @@
 import { pool } from "@/lib/db";
+import { notifyCashShortage } from "@/lib/pos-owner-alerts";
 import { businessDate } from "@/lib/date";
 import { getDayCutoffHour } from "@/lib/pos-settings-queries";
 import { hashToken } from "@/lib/hr-employee-queries";
@@ -634,6 +635,7 @@ export async function completeCashCheckForUser(
   const date = businessDate(cutoff);
 
   const client = await pool.connect();
+  let shortage: { businessDate: string; difference: string; reason: string | null; countedBy: string } | null = null;
   try {
     await client.query("BEGIN");
 
@@ -725,12 +727,18 @@ export async function completeCashCheckForUser(
     );
 
     await client.query("COMMIT");
+    shortage = diffCents < 0
+      ? { businessDate: date, difference: centsToDecimalString(diffCents), reason, countedBy: actor.name }
+      : null;
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+
+  // A10 (T13) — เงินขาด → สมุดร้าน + push เครื่องผู้จัดการ (หลัง COMMIT · ล้มไม่ทำให้การปิดพัง · log ทุกช่องทาง)
+  if (shortage) await notifyCashShortage(userId, shortage);
 
   return dailyCashViewForUser(userId);
 }

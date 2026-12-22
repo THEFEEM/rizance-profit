@@ -1,4 +1,5 @@
 import { InactiveShopCategoryError } from "@/lib/shop-category-queries";
+import { auditEntryChange } from "@/lib/pos-owner-alerts";
 import type { PoolClient } from "pg";
 import { pool, query } from "@/lib/db";
 import { isUndefinedColumnError } from "@/lib/db-migration-guard";
@@ -329,6 +330,13 @@ export class PosLinkedEntryError extends Error {
 const NOT_POS_LINKED = `NOT EXISTS (SELECT 1 FROM pos_bills b WHERE b.income_entry_id = income_entries.id)
      AND NOT EXISTS (SELECT 1 FROM pos_bill_payments p WHERE p.income_entry_id = income_entries.id)`;
 
+/** A10 (T13) — ลบแล้วบันทึกว่าลบอะไร (hr_audit_logs · หน้า "บันทึกย้อนหลัง") */
+const DELETED_ENTRY_COLS = `amount::text AS amount, category, payment_method, note, entry_date::text AS entry_date`;
+type DeletedEntryRow = { amount: string; category: string; payment_method: string; note: string | null; entry_date: string };
+const mapDeleted = (r: DeletedEntryRow) => ({
+  amount: r.amount, category: r.category, paymentMethod: r.payment_method, note: r.note, entryDate: r.entry_date,
+});
+
 /** แก้/ลบไม่ได้ → แยกว่า "ไม่พบ" (false) หรือ "ผูกกับ POS" (throw) */
 async function assertNotPosLinked(userId: string, id: string): Promise<void> {
   const { rows } = await query<{ linked: boolean }>(
@@ -342,11 +350,15 @@ async function assertNotPosLinked(userId: string, id: string): Promise<void> {
 
 /** Delete an income row scoped to the owner. Returns true if a row was removed. */
 export async function deleteIncome(userId: string, id: string): Promise<boolean> {
-  const { rowCount } = await query(
-    `DELETE FROM income_entries WHERE id = $1 AND user_id = $2 AND ${NOT_POS_LINKED}`,
+  const { rows } = await query<DeletedEntryRow>(
+    `DELETE FROM income_entries WHERE id = $1 AND user_id = $2 AND ${NOT_POS_LINKED}
+     RETURNING ${DELETED_ENTRY_COLS}`,
     [id, userId],
   );
-  if ((rowCount ?? 0) > 0) return true;
+  if (rows[0]) {
+    await auditEntryChange(userId, "entry_deleted", { entryId: id, kind: "income", ...mapDeleted(rows[0]) });
+    return true;
+  }
   await assertNotPosLinked(userId, id);
   return false;
 }
@@ -501,11 +513,14 @@ export async function listExpenseInPeriod(
 }
 
 export async function deleteExpense(userId: string, id: string): Promise<boolean> {
-  const { rowCount } = await query(
-    `DELETE FROM expense_entries WHERE id = $1 AND user_id = $2`,
+  const { rows } = await query<DeletedEntryRow>(
+    `DELETE FROM expense_entries WHERE id = $1 AND user_id = $2
+     RETURNING ${DELETED_ENTRY_COLS}`,
     [id, userId],
   );
-  return (rowCount ?? 0) > 0;
+  if (!rows[0]) return false;
+  await auditEntryChange(userId, "entry_deleted", { entryId: id, kind: "expense", ...mapDeleted(rows[0]) });
+  return true;
 }
 
 /** C7 (T10) — ดู updateIncomeAmountNote */

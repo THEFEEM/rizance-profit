@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requirePosSessionAndPlan } from "@/lib/pos-auth";
+import { notifyDiscountIfOverLimit } from "@/lib/pos-owner-alerts";
+import { cashierForBill } from "@/lib/pos-cashier-queries";
 import { closePosBill, PosProductNotFoundError, PosEmptyCartError, PosCashInsufficientError } from "@/lib/pos-close-bill-queries";
 import { PosInvalidModifierError, PosModifierRuleError } from "@/lib/pos-modifier-queries";
 import { createPublicOrder, PosOrderProductError, PosTableInvalidError } from "@/lib/pos-order-queries";
@@ -65,9 +67,16 @@ export async function POST(req: NextRequest) {
       }, "staff") });
     }
     if (input.paymentMethod === "cash" && !input.cashReceived) return error("invalid_input", 400);
+    // A9 (T13) — คนขาย (บังคับ PIN → ไม่มีคนขาย = ปิดบิลไม่ได้)
+    const { cashier, blocked } = await cashierForBill(req, user);
+    if (blocked) return error("cashier_required", 409);
     const result = await closePosBill(user, {
       items: [], paymentMethod: input.paymentMethod, cashReceived: input.cashReceived === undefined ? undefined : Number(input.cashReceived),
-    }, { ...input, keepOpen: input.action === "collect" });
+    }, { ...input, keepOpen: input.action === "collect" }, { cashier });
+    // A10 (T13) — ส่วนลดเกินเกณฑ์ → แจ้งเจ้าของ (หลัง COMMIT · ล้มไม่กระทบบิล)
+    await notifyDiscountIfOverLimit(user, result.bill.id).catch((err) =>
+      console.error("[pos-rounds] discount alert failed", { billId: result.bill.id, err }),
+    );
     return NextResponse.json({ data: result });
   } catch (err) {
     if (err instanceof PosTableRoundError) return error(err.code, 409);

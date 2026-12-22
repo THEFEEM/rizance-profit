@@ -310,6 +310,8 @@ export async function closePosBill(
   userId: string,
   input: ClosePosBillInput,
   round?: { roundId: string; expectedTotal: string; expectedOrderIds: string[]; keepOpen?: boolean },
+  /** A9 (T13) — คนขาย ณ ตอนปิดบิล (snapshot ชื่อ) · route เป็นคนตรวจคุกกี้/บังคับ */
+  opts?: { cashier?: { employeeId: string; name: string } | null },
 ): Promise<ClosePosBillResult> {
   // ตะกร้าว่างจริง = ไม่มีทั้งสินค้าเดี่ยวและคอมโบ (เช็คซ้ำหลังกางคอมโบด้วย)
   if (!round && input.items.length === 0 && (input.combos?.length ?? 0) === 0) {
@@ -710,8 +712,9 @@ export async function closePosBill(
       `INSERT INTO pos_bills
          (user_id, bill_no, status, total_amount, payment_method, entry_date,
           partner_id, partner_name, partner_regular_total, partner_paid_total,
-          partner_discount_amount, partner_cost_total, partner_contribution, voucher_id)
-       VALUES ($1, $2, 'paid', $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13)
+          partner_discount_amount, partner_cost_total, partner_contribution, voucher_id,
+          cashier_employee_id, cashier_name)
+       VALUES ($1, $2, 'paid', $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING id, user_id, bill_no, status, total_amount::text, payment_method,
          entry_date::text, income_entry_id, created_at`,
       [
@@ -725,6 +728,8 @@ export async function closePosBill(
         partnerApplied?.contribution ?? null,
         // manual code ไม่มีแถวใบ → NULL (ประวัติอยู่ที่ redemptions.manual_code)
         voucherApplied?.voucher.id ?? null,
+        opts?.cashier?.employeeId ?? null,
+        opts?.cashier?.name ?? null,
       ],
     );
     const bill = billRows[0];

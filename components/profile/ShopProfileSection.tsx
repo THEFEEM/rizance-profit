@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ImagePlus, Store } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
@@ -104,6 +105,11 @@ export function ShopProfileSection({ initial }: { initial: ShopProfile }) {
         <h2 id="shop-profile-title" className="text-sm font-medium text-rz-text">ข้อมูลร้าน</h2>
         <p className="mt-0.5 text-xs text-rz-hint">แสดงบนใบเสร็จที่ส่งให้ลูกค้า</p>
       </div>
+      {/* A10 (T13) — ทางเข้า "บันทึกย้อนหลัง" */}
+      <Link href="/shop/activity" className="tap-target flex items-center justify-between border-b-[0.5px] border-rz-border px-4 text-sm text-rz-text">
+        <span>บันทึกย้อนหลัง (ยกเลิกบิล · ส่วนลด · เงินขาด · ลบรายการ)</span>
+        <span className="text-rz-hint" aria-hidden>›</span>
+      </Link>
       <div className="space-y-3 px-4 py-3">
         <div className="flex items-center gap-3">
           <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-rz-elevated">

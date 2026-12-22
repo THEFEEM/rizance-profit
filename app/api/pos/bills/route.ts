@@ -29,6 +29,8 @@ import {
 } from "@/lib/pos-partner-queries";
 import { PosVoucherRejectedError } from "@/lib/pos-voucher-queries";
 import { businessDate } from "@/lib/date";
+import { notifyDiscountIfOverLimit } from "@/lib/pos-owner-alerts";
+import { cashierForBill } from "@/lib/pos-cashier-queries";
 
 export async function GET(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
@@ -70,8 +72,16 @@ export async function POST(req: NextRequest) {
     return posErrorResponse("invalid_input", 400);
   }
 
+  // A9 (T13) — คนขาย: ร้านบังคับ PIN แต่ยังไม่มีคนขาย → ปฏิเสธที่ API (ไม่ใช่แค่ซ่อนปุ่ม)
+  const { cashier, blocked } = await cashierForBill(req, userId);
+  if (blocked) return posErrorResponse("cashier_required", 409);
+
   try {
-    const result = await closePosBill(userId, parsed.data);
+    const result = await closePosBill(userId, parsed.data, undefined, { cashier });
+    // A10 (T13) — ส่วนลดเกินเกณฑ์ → แจ้งเจ้าของ (หลัง COMMIT แล้ว · ล้มไม่กระทบบิล)
+    await notifyDiscountIfOverLimit(userId, result.bill.id).catch((err) =>
+      console.error("[pos-bills] discount alert failed", { billId: result.bill.id, err }),
+    );
 
     return NextResponse.json(
       {

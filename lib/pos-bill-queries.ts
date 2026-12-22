@@ -34,6 +34,7 @@ type BillLockRow = {
   created_at: Date | string;
   voided_at: Date | string | null;
   void_reason: string | null;
+  cashier_name?: string | null;
 };
 
 type BillItemRow = {
@@ -63,6 +64,7 @@ type BillListRow = {
   created_at: Date | string;
   voided_at: Date | string | null;
   item_count: number;
+  cashier_name: string | null;
 };
 
 function toIso(v: Date | string | null | undefined): string | null {
@@ -99,6 +101,7 @@ function mapBillDetail(r: BillLockRow, items: PosBillItem[]): PosBillDetail {
     createdAt: toIso(r.created_at)!,
     voidedAt: toIso(r.voided_at),
     voidReason: r.void_reason,
+    cashierName: r.cashier_name ?? null,
     items,
   };
 }
@@ -138,7 +141,7 @@ export class PosVoidWindowExpiredError extends Error {
 }
 
 const BILL_RETURN = `id, user_id, bill_no, status, total_amount::text, payment_method,
-  entry_date::text, income_entry_id, created_at, voided_at, void_reason`;
+  entry_date::text, income_entry_id, created_at, voided_at, void_reason, cashier_name`;
 
 const ITEM_RETURN = `id, bill_id, product_id, product_name,
   unit_sell_price::text, unit_cost_price::text, quantity::text,
@@ -150,7 +153,7 @@ export async function listPosBillsByDate(
 ): Promise<PosBillListItem[]> {
   const { rows } = await pool.query<BillListRow>(
     `SELECT b.id, b.bill_no, b.status, b.total_amount::text, b.payment_method,
-            b.created_at, b.voided_at,
+            b.created_at, b.voided_at, b.cashier_name,
             (SELECT COUNT(*)::int FROM pos_bill_items bi WHERE bi.bill_id = b.id) AS item_count
      FROM pos_bills b
      WHERE b.user_id = $1 AND b.entry_date = $2::date
@@ -167,6 +170,7 @@ export async function listPosBillsByDate(
     paidAt: toIso(r.created_at)!,
     voidedAt: toIso(r.voided_at),
     itemCount: r.item_count,
+    cashierName: r.cashier_name,
   }));
 }
 

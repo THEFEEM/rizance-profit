@@ -38,11 +38,15 @@ export type PosBillListItem = {
   paidAt: string;
   voidedAt: string | null;
   itemCount: number;
+  /** A9 (T13) — คนขาย (snapshot) · null = ไม่ได้เลือก */
+  cashierName?: string | null;
 };
 
 export type PosBillDetail = PosBill & {
   voidedAt: string | null;
   voidReason: string | null;
+  /** A9 (T13) — คนขาย (snapshot) */
+  cashierName?: string | null;
   items: PosBillItem[];
   payments?: PosBillPayment[];
 };
