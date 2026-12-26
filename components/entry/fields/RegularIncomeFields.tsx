@@ -51,7 +51,7 @@ export function RegularIncomeFields({
 
       <EntryField
         label="บันทึกเพิ่มเติม (ไม่บังคับ)"
-        placeholder="Morning sales"
+        placeholder="เช่น ขายรอบเช้า"
         value={note}
         onChange={(e) => onNoteChange(e.target.value)}
         maxLength={255}

@@ -185,6 +185,12 @@ const categoryName = z.preprocess(
   z.string().min(1).max(80),
 );
 
+/** D4 (0116) — รหัสสินค้า · ช่องว่างล้วน = ไม่มีรหัส (null) */
+const productSku = z.preprocess(
+  (v) => (typeof v === "string" ? v.trim() || null : v),
+  z.string().max(40).regex(/^[^\p{Cc}]+$/u).nullable(),
+);
+
 export const createPosProductSchema = z.object({
   name: productName,
   sellPrice: moneyNonNegative,
@@ -193,6 +199,7 @@ export const createPosProductSchema = z.object({
   stockQty: stockQtyNonNegative.default(0),
   categoryId: z.string().uuid().optional(),
   unit: z.string().max(20).optional(),
+  sku: productSku.optional(),
   modifierGroupIds: z.array(z.string().uuid()).max(10).optional(),
 });
 
@@ -204,6 +211,7 @@ export const updatePosProductSchema = z
     trackStock: z.boolean().optional(),
     categoryId: z.string().uuid().nullable().optional(),
     unit: z.string().max(20).nullable().optional(),
+    sku: productSku.optional(),
     isActive: z.boolean().optional(),
     sortOrder: z.number().int().optional(),
     modifierGroupIds: z.array(z.string().uuid()).max(10).optional(),

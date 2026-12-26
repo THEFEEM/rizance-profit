@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { Plus, Bike, Briefcase, Megaphone, Package, Settings, ShoppingBag, Store, Tag, Truck, Utensils, Wallet, Wrench } from "lucide-react";
+import { Plus, X, Bike, Briefcase, Megaphone, Package, Settings, ShoppingBag, Store, Tag, Truck, Utensils, Wallet, Wrench } from "lucide-react";
 import { CategoryGrid } from "@/components/CategoryGrid";
 import { apiFetch } from "@/lib/api-client";
 import { suggestedShopIcons, type ShopCategory } from "@/lib/shop-categories";
@@ -104,7 +104,7 @@ export function ShopCategoryPicker({
         </button>
       </div>
       <fieldset disabled={disabled}>
-        <CategoryGrid options={quick} value={value} onChange={onSelect} columns={kind === "income" ? 3 : 2}
+        <CategoryGrid options={quick} value={value} onChange={onSelect} columns={3}
           trailing={
             <button type="button" aria-haspopup="dialog"
               className="tap-target flex min-h-12 flex-col items-center justify-center gap-1 rounded-[11px] border border-dashed border-rz-border bg-rz-card text-xs text-rz-green"
@@ -117,11 +117,11 @@ export function ShopCategoryPicker({
             </button>
           } />
       </fieldset>
-      <dialog ref={dialog} aria-label="หมวดของร้าน" className="m-auto mb-0 max-h-[75dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-rz-border bg-rz-card p-4 text-rz-text backdrop:bg-black/60"
+      <dialog ref={dialog} aria-label="หมวดของร้าน" className="m-auto mb-0 max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-t-[18px] border-[0.5px] border-rz-border bg-rz-card p-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] text-rz-text shadow-xl backdrop:bg-black/60 sm:mb-auto sm:rounded-[18px] sm:pb-5"
         onCancel={event => { if (busy) event.preventDefault(); }}>
         <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="font-semibold">{view === "list" ? "เลือกหมวด" : view === "manage" ? "จัดการหมวด" : editing ? "แก้ไขหมวด" : kind === "income" ? "เพิ่มหมวดรายรับ" : "เพิ่มหมวดรายจ่าย"}</h2>
-          <button type="button" className={control} disabled={busy} onClick={() => dialog.current?.close()}>ปิด</button>
+          <h2 className="text-lg font-medium">{view === "list" ? "เลือกหมวด" : view === "manage" ? "จัดการหมวด" : editing ? "แก้ไขหมวด" : kind === "income" ? "เพิ่มหมวดรายรับ" : "เพิ่มหมวดรายจ่าย"}</h2>
+          <button type="button" aria-label="ปิด" className="tap-target grid min-h-11 min-w-11 place-items-center rounded-lg text-rz-muted" disabled={busy} onClick={() => dialog.current?.close()}><X size={20} aria-hidden /></button>
         </div>
         {view !== "editor" ? (
           <>

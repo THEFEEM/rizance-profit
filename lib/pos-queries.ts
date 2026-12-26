@@ -28,13 +28,14 @@ type ProductRow = {
   category_id: string | null;
   unit: string | null;
   image_url: string | null;
+  sku: string | null;
   sort_order: number;
   is_active: boolean;
 };
 
 const CATEGORY_RETURN = `id, name, color, sort_order`;
 const PRODUCT_RETURN = `id, name, sell_price::text AS sell_price, cost_price::text AS cost_price,
-  stock_qty::text AS stock_qty, track_stock, category_id, unit, image_url, sort_order, is_active`;
+  stock_qty::text AS stock_qty, track_stock, category_id, unit, image_url, sku, sort_order, is_active`;
 
 function mapCategory(r: CategoryRow): PosCategory {
   return {
@@ -63,6 +64,7 @@ function mapProduct(r: ProductRow): PosProduct {
   return {
     ...mapProductPublic(r),
     costPrice: r.cost_price,
+    sku: r.sku,
     isActive: r.is_active,
     sortOrder: r.sort_order,
   };
@@ -82,6 +84,21 @@ export class PosCategoryNameExistsError extends Error {
   }
 }
 
+/** D4 (0116) — SKU ซ้ำกับสินค้าอื่นในร้าน */
+export class PosSkuExistsError extends Error {
+  constructor() {
+    super("pos sku exists");
+    this.name = "PosSkuExistsError";
+  }
+}
+
+function rethrowSkuConflict(err: unknown): never {
+  if (isUniqueViolation(err) && (err as { constraint?: string }).constraint === "pos_products_user_sku_unique") {
+    throw new PosSkuExistsError();
+  }
+  throw err;
+}
+
 function isUniqueViolation(err: unknown): boolean {
   return (
     typeof err === "object" &&
@@ -93,7 +110,8 @@ function isUniqueViolation(err: unknown): boolean {
 
 export async function listPosCatalog(
   userId: string,
-  opts?: { includeInactive?: boolean; includeCost?: boolean },
+  /** includeSku: เฉพาะจอของร้าน — เมนู QR / หน้า feedback ที่ลูกค้าเห็น ไม่ส่งรหัสภายในออกไป */
+  opts?: { includeInactive?: boolean; includeCost?: boolean; includeSku?: boolean },
 ): Promise<PosCatalog> {
   const productFilter = opts?.includeInactive ? "" : " AND is_active = true";
   const [categoriesResult, productsResult, modifierGroups, groupLinks] = await Promise.all([
@@ -118,7 +136,7 @@ export async function listPosCatalog(
   return {
     categories: categoriesResult.rows.map(mapCategory),
     products: productsResult.rows.map((r) => {
-      const base = mapProductPublic(r);
+      const base = opts?.includeSku ? { ...mapProductPublic(r), sku: r.sku } : mapProductPublic(r);
       const modifierGroupIds = groupLinks.get(r.id);
       const withGroups = modifierGroupIds?.length ? { ...base, modifierGroupIds } : base;
       if (!opts?.includeCost) return withGroups;
@@ -153,8 +171,8 @@ export async function createPosProduct(
 
   const { rows } = await pool.query<ProductRow>(
     `INSERT INTO pos_products
-       (user_id, name, sell_price, cost_price, stock_qty, track_stock, category_id, unit)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       (user_id, name, sell_price, cost_price, stock_qty, track_stock, category_id, unit, sku)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      RETURNING ${PRODUCT_RETURN}`,
     [
       userId,
@@ -165,8 +183,9 @@ export async function createPosProduct(
       input.trackStock,
       input.categoryId ?? null,
       input.unit ?? null,
+      input.sku ?? null,
     ],
-  );
+  ).catch(rethrowSkuConflict);
 
   if (!rows[0]) throw new Error("Could not create POS product");
   return mapProduct(rows[0]);
@@ -216,6 +235,11 @@ export async function updatePosProduct(
     params.push(input.unit);
     idx += 1;
   }
+  if (input.sku !== undefined) {
+    sets.push(`sku = $${idx}`);
+    params.push(input.sku);
+    idx += 1;
+  }
   if (input.sortOrder !== undefined) {
     sets.push(`sort_order = $${idx}`);
     params.push(input.sortOrder);
@@ -244,7 +268,7 @@ export async function updatePosProduct(
      WHERE id = $2 AND user_id = $1
      RETURNING ${PRODUCT_RETURN}`,
     params,
-  );
+  ).catch(rethrowSkuConflict);
 
   return rows[0] ? mapProduct(rows[0]) : null;
 }

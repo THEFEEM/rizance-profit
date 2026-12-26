@@ -45,11 +45,20 @@ export function AmountPadSection({
           <span className="text-sm text-rz-muted">จำนวนเงิน</span>
           <span className="rz-tabular break-all text-lg font-medium">{currencySymbol(currency)}{formatTyped(raw) || "0"}</span>
         </button>}
-        <button type="button" disabled={saving || !(Number(raw) > 0)}
-          className={`tap-target flex-1 rounded-xl px-3 py-2 text-sm font-medium text-rz-bg disabled:opacity-40 ${saveColor}`}
-          onClick={onSave}>
-          {saving ? "กำลังบันทึก…" : saveLabel}
-        </button>
+        {/* F6 (T16) — ยังไม่ใส่เงิน: ปุ่มบอกเหตุผลและเปิดแป้นตัวเลขให้ (เดิมแค่จางลง กดไม่ติด) */}
+        {Number(raw) > 0 ? (
+          <button type="button" disabled={saving}
+            className={`tap-target min-h-12 flex-1 rounded-xl px-3 py-2 text-sm font-medium text-rz-bg disabled:opacity-40 ${saveColor}`}
+            onClick={onSave}>
+            {saving ? "กำลังบันทึก…" : saveLabel}
+          </button>
+        ) : (
+          <button type="button" disabled={saving} aria-expanded={false}
+            className="tap-target min-h-12 flex-1 rounded-xl border border-rz-border bg-rz-elevated px-3 py-2 text-sm font-medium text-rz-text disabled:opacity-40"
+            onClick={() => onToggle(true)}>
+            ใส่จำนวนเงินก่อน
+          </button>
+        )}
       </div>
     );
   }

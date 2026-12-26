@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { posErrorResponse, requirePosSessionAndPlan } from "@/lib/pos-auth";
 import {
   PosInvalidCategoryError,
+  PosSkuExistsError,
   createPosProduct,
   listPosCatalog,
 } from "@/lib/pos-queries";
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
 
   const includeInactive = req.nextUrl.searchParams.get("includeInactive") === "1";
   const includeCost = req.nextUrl.searchParams.get("includeCost") === "1";
-  const catalog = await listPosCatalog(userId, { includeInactive, includeCost });
+  const catalog = await listPosCatalog(userId, { includeInactive, includeCost, includeSku: true });
   return NextResponse.json({ data: catalog });
 }
 
@@ -46,6 +47,7 @@ export async function POST(req: NextRequest) {
     if (err instanceof PosInvalidCategoryError) {
       return posErrorResponse("invalid_category", 400);
     }
+    if (err instanceof PosSkuExistsError) return posErrorResponse("sku_exists", 409);
     throw err;
   }
 }

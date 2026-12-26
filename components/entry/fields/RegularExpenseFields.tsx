@@ -117,7 +117,7 @@ export function RegularExpenseFields({
 
       <EntryField
         label="บันทึกเพิ่มเติม (ไม่บังคับ)"
-        placeholder="Milk + cups"
+        placeholder="เช่น นม แก้ว"
         value={note}
         onChange={(e) => onNoteChange(e.target.value)}
         maxLength={255}

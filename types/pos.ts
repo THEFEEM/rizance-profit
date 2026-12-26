@@ -200,6 +200,8 @@ export type PosProductPublic = {
   /** Modifier groups attached to this product (ordered). */
   modifierGroupIds?: string[];
   isActive?: boolean;
+  /** D4 (0116) — รหัสสินค้า · มีเฉพาะ catalog ของร้าน ไม่มีในเมนูที่ลูกค้าเห็น */
+  sku?: string | null;
   /** Only present when GET ?includeCost=1 (products management). Never on sell catalog. */
   costPrice?: string;
 };

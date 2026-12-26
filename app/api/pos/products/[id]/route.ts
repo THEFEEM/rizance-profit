@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { posErrorResponse, posNotFoundResponse, requirePosSessionAndPlan } from "@/lib/pos-auth";
-import { PosInvalidCategoryError, deletePosProduct, updatePosProduct } from "@/lib/pos-queries";
+import { PosInvalidCategoryError, PosSkuExistsError, deletePosProduct, updatePosProduct } from "@/lib/pos-queries";
 import { setProductModifierGroups } from "@/lib/pos-modifier-queries";
 import { updatePosProductSchema } from "@/lib/pos-validation";
 import {
@@ -45,6 +45,7 @@ export async function PATCH(
     if (err instanceof PosInvalidCategoryError) {
       return posErrorResponse("invalid_category", 400);
     }
+    if (err instanceof PosSkuExistsError) return posErrorResponse("sku_exists", 409);
     throw err;
   }
 }

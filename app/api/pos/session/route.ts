@@ -5,6 +5,7 @@ import {
   posUnauthorizedResponse,
   requirePosSession,
 } from "@/lib/pos-auth";
+import { getPosShopTypeInfo } from "@/lib/pos-settings-queries";
 
 export async function GET(req: NextRequest) {
   const userId = await requirePosSession(req);
@@ -13,12 +14,14 @@ export async function GET(req: NextRequest) {
   const user = await getPosSessionUser(userId);
   if (!user) return posUnauthorizedResponse();
 
-  const posAllowed = await isUserPosAllowed(userId);
+  const [posAllowed, shop] = await Promise.all([isUserPosAllowed(userId), getPosShopTypeInfo(userId)]);
 
   return NextResponse.json({
     data: {
       user,
       posAllowed,
+      shopType: shop.shopType,
+      hasOpenTables: shop.hasOpenTables,
     },
   });
 }

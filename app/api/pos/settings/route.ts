@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { posErrorResponse, requireManagerUnlock, requirePosSessionAndPlan } from "@/lib/pos-auth";
-import { getPosShopSettings, setQueueAfterPayment, upsertPosShopSettings } from "@/lib/pos-settings-queries";
+import { getPosShopSettings, setPosShopType, upsertPosShopSettings } from "@/lib/pos-settings-queries";
 
 /**
  * PromptPay ID:
@@ -31,6 +31,8 @@ const updateSettingsSchema = z
     kitchenEnabled: z.boolean().optional(),
     /** D1 (0113) — false = จ่ายแล้วจบบิล ไม่เข้าคิว */
     queueAfterPayment: z.boolean().optional(),
+    /** D2 (0116) — ตั้งประเภทร้าน = ตั้งคิวให้ด้วย · ส่งคู่กับ queueAfterPayment ไม่ได้ */
+    shopType: z.enum(["food", "goods"]).optional(),
     goLive: z.literal(true).optional(),
     deliveryEnabled: z.boolean().optional(),
     deliveryFee: z.number().finite().gte(0).max(9_999.99).optional(),
@@ -78,6 +80,9 @@ const updateSettingsSchema = z
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field is required",
+  })
+  .refine((data) => data.shopType === undefined || data.queueAfterPayment === undefined, {
+    message: "send shopType or queueAfterPayment, not both",
   });
 
 export async function GET(req: NextRequest) {
@@ -95,7 +100,7 @@ export async function GET(req: NextRequest) {
  *   dayCutoffHour                          → เลื่อนหน้าต่างยกเลิกบิล (voidPosBill ใช้ค่านี้)
  * ฟิลด์อื่น (เช่น เปิด/ปิดรับออเดอร์) พนักงานยังกดได้ตามเดิม
  */
-const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour", "queueAfterPayment"] as const;
+const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour", "queueAfterPayment", "shopType"] as const;
 
 export async function PATCH(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
@@ -164,8 +169,10 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  const { queueAfterPayment, ...rest } = parsed.data;
+  const { queueAfterPayment, shopType, ...rest } = parsed.data;
   let settings = await upsertPosShopSettings(userId, rest);
-  if (queueAfterPayment !== undefined) settings = await setQueueAfterPayment(userId, queueAfterPayment);
+  // POS เวอร์ชันก่อน T16 ยังส่ง queueAfterPayment จากปุ่ม "ร้านอาหาร/ร้านขายของ" ชุดเดียวกัน
+  const nextType = shopType ?? (queueAfterPayment === undefined ? undefined : queueAfterPayment ? "food" : "goods");
+  if (nextType !== undefined) settings = await setPosShopType(userId, nextType);
   return NextResponse.json({ data: settings });
 }
