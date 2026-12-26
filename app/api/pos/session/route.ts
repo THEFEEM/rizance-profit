@@ -22,6 +22,7 @@ export async function GET(req: NextRequest) {
       posAllowed,
       shopType: shop.shopType,
       hasOpenTables: shop.hasOpenTables,
+      centralStock: shop.centralStock,
     },
   });
 }

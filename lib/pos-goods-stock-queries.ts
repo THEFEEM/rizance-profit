@@ -54,7 +54,7 @@ export async function listGoodsStock(
             CASE WHEN p.track_stock
                  THEN ROUND(GREATEST(p.stock_qty, 0) * p.cost_price, 2) ELSE 0 END::text AS stock_value
      FROM pos_products p
-     WHERE p.user_id = $1 AND NOT ${HAS_RECIPE}
+     WHERE p.user_id = $1 AND p.model_id IS NULL AND NOT ${HAS_RECIPE}
        AND (p.is_active OR (p.track_stock AND p.stock_qty <> 0))
      ORDER BY p.name ASC, p.id ASC`,
     [userId, DEFAULT_GOODS_UNIT],
@@ -90,7 +90,7 @@ export async function lockGoods(client: PoolClient, userId: string, ids: string[
     `SELECT p.id, p.name, COALESCE(NULLIF(btrim(p.unit), ''), $3) AS unit, p.stock_qty::text AS stock_qty,
             p.cost_price::text AS cost_price, p.track_stock, ${HAS_RECIPE} AS has_recipe
      FROM pos_products p
-     WHERE p.user_id = $1 AND p.id = ANY($2::uuid[])
+     WHERE p.user_id = $1 AND p.id = ANY($2::uuid[]) AND p.model_id IS NULL
      ORDER BY p.id
      FOR UPDATE OF p`,
     [userId, ids, DEFAULT_GOODS_UNIT],

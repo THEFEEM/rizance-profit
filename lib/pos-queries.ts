@@ -125,7 +125,7 @@ export async function listPosCatalog(
     pool.query<ProductRow>(
       `SELECT ${PRODUCT_RETURN}
        FROM pos_products
-       WHERE user_id = $1${productFilter}
+       WHERE user_id = $1 AND model_id IS NULL${productFilter}
        ORDER BY sort_order ASC, name ASC`,
       [userId],
     ),
@@ -265,7 +265,7 @@ export async function updatePosProduct(
 
   const { rows } = await pool.query<ProductRow>(
     `UPDATE pos_products SET ${sets.join(", ")}
-     WHERE id = $2 AND user_id = $1
+     WHERE id = $2 AND user_id = $1 AND model_id IS NULL
      RETURNING ${PRODUCT_RETURN}`,
     params,
   ).catch(rethrowSkuConflict);
@@ -328,6 +328,7 @@ export async function setPosProductImageUrl(
 }
 
 /**
+ * SKU ของรุ่น (0117) แก้/ลบที่นี่ไม่ได้ — ราคาและชื่อมาจากรุ่น (lib/stock-models.ts)
  * Hard-delete a product. Safe for history: pos_bill_items keeps
  * product_name/prices as snapshot (product_id → NULL via FK), stock movements
  * cascade away, modifier-group links cascade.
@@ -339,7 +340,7 @@ export async function deletePosProduct(
 ): Promise<{ imageUrl: string | null } | undefined> {
   const { rows } = await pool.query<{ image_url: string | null }>(
     `DELETE FROM pos_products
-     WHERE id = $2 AND user_id = $1
+     WHERE id = $2 AND user_id = $1 AND model_id IS NULL
      RETURNING image_url`,
     [userId, productId],
   );

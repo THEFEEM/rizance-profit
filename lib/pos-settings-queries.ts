@@ -16,6 +16,8 @@ export type PosShopSettings = {
   queueAfterPayment: boolean;
   /** D2 (0116) — null = ยังไม่เคยเลือก */
   shopType: PosShopType | null;
+  /** T17 (0117) — สต๊อกกลางหลายสาขา เปิดเฉพาะร้านขายของ */
+  centralStockEnabled: boolean;
   /** NULL = ยังไม่เปิดร้านจริง (ยังล้างข้อมูลเทสได้) */
   liveAt: string | null;
   /** เดลิเวอรี่ */
@@ -71,6 +73,7 @@ type SettingsRow = {
   kitchen_enabled: boolean;
   queue_after_payment: boolean;
   shop_type: PosShopType | null;
+  central_stock_enabled: boolean;
   live_at: Date | string | null;
   delivery_enabled: boolean;
   delivery_fee: string;
@@ -98,7 +101,7 @@ type SettingsRow = {
 };
 
 const SETTINGS_RETURN = `default_payment_method, promptpay_id, receipt_header,
-  allow_negative_stock, public_menu_token, online_ordering_enabled, kitchen_enabled, queue_after_payment, shop_type, live_at,
+  allow_negative_stock, public_menu_token, online_ordering_enabled, kitchen_enabled, queue_after_payment, shop_type, central_stock_enabled, live_at,
   delivery_enabled, delivery_fee::text AS delivery_fee,
   delivery_min_order::text AS delivery_min_order, delivery_area_note, shop_phone, default_payment_timing,
   shop_qr_url, shop_qr_note, day_cutoff_hour, points_enabled, baht_per_point, reward_note,
@@ -119,6 +122,7 @@ function mapSettings(r: SettingsRow): PosShopSettings {
     kitchenEnabled: r.kitchen_enabled,
     queueAfterPayment: r.queue_after_payment ?? true,
     shopType: r.shop_type ?? null,
+    centralStockEnabled: r.shop_type === "goods" && r.central_stock_enabled === true,
     liveAt:
       r.live_at == null
         ? null
@@ -173,23 +177,24 @@ export async function setPosShopType(userId: string, shopType: PosShopType): Pro
  */
 export async function getPosShopTypeInfo(
   userId: string,
-): Promise<{ shopType: PosShopType | null; hasOpenTables: boolean }> {
-  const { rows } = await pool.query<{ shop_type: PosShopType | null }>(
-    `SELECT shop_type FROM pos_shop_settings WHERE user_id = $1`,
+): Promise<{ shopType: PosShopType | null; hasOpenTables: boolean; centralStock: boolean }> {
+  const { rows } = await pool.query<{ shop_type: PosShopType | null; central_stock_enabled: boolean }>(
+    `SELECT shop_type, central_stock_enabled FROM pos_shop_settings WHERE user_id = $1`,
     [userId],
   );
   const shopType = rows[0]?.shop_type ?? null;
-  if (shopType !== "goods") return { shopType, hasOpenTables: false };
+  if (shopType !== "goods") return { shopType, hasOpenTables: false, centralStock: false };
+  const centralStock = rows[0]?.central_stock_enabled === true;
   try {
     const open = await pool.query<{ ok: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM pos_table_rounds WHERE user_id = $1 AND closed_at IS NULL) AS ok`,
       [userId],
     );
-    return { shopType, hasOpenTables: open.rows[0]?.ok === true };
+    return { shopType, hasOpenTables: open.rows[0]?.ok === true, centralStock };
   } catch (err) {
     // เช็กไม่ได้ → โชว์แท็บโต๊ะไว้ก่อน ดีกว่าซ่อนโต๊ะที่ยังค้างเงิน และห้ามทำให้ทั้ง POS เข้าไม่ได้
     console.error("[pos-shop-type] open table check failed", err);
-    return { shopType, hasOpenTables: true };
+    return { shopType, hasOpenTables: true, centralStock };
   }
 }
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { posErrorResponse, requireManagerUnlock, requirePosSessionAndPlan } from "@/lib/pos-auth";
+import { setCentralStock } from "@/lib/stock-models";
 import { getPosShopSettings, setPosShopType, upsertPosShopSettings } from "@/lib/pos-settings-queries";
 
 /**
@@ -33,6 +34,8 @@ const updateSettingsSchema = z
     queueAfterPayment: z.boolean().optional(),
     /** D2 (0116) — ตั้งประเภทร้าน = ตั้งคิวให้ด้วย · ส่งคู่กับ queueAfterPayment ไม่ได้ */
     shopType: z.enum(["food", "goods"]).optional(),
+    /** T17 (0117) — สต๊อกกลางหลายสาขา · เปิดได้เฉพาะร้านขายของ */
+    centralStockEnabled: z.boolean().optional(),
     goLive: z.literal(true).optional(),
     deliveryEnabled: z.boolean().optional(),
     deliveryFee: z.number().finite().gte(0).max(9_999.99).optional(),
@@ -100,7 +103,7 @@ export async function GET(req: NextRequest) {
  *   dayCutoffHour                          → เลื่อนหน้าต่างยกเลิกบิล (voidPosBill ใช้ค่านี้)
  * ฟิลด์อื่น (เช่น เปิด/ปิดรับออเดอร์) พนักงานยังกดได้ตามเดิม
  */
-const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour", "queueAfterPayment", "shopType"] as const;
+const MANAGER_ONLY_FIELDS = ["promptpayId", "shopQrUrl", "shopQrNote", "dayCutoffHour", "queueAfterPayment", "shopType", "centralStockEnabled"] as const;
 
 export async function PATCH(req: NextRequest) {
   const userId = await requirePosSessionAndPlan(req);
@@ -169,10 +172,14 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  const { queueAfterPayment, shopType, ...rest } = parsed.data;
+  const { queueAfterPayment, shopType, centralStockEnabled, ...rest } = parsed.data;
   let settings = await upsertPosShopSettings(userId, rest);
   // POS เวอร์ชันก่อน T16 ยังส่ง queueAfterPayment จากปุ่ม "ร้านอาหาร/ร้านขายของ" ชุดเดียวกัน
   const nextType = shopType ?? (queueAfterPayment === undefined ? undefined : queueAfterPayment ? "food" : "goods");
   if (nextType !== undefined) settings = await setPosShopType(userId, nextType);
+  if (centralStockEnabled !== undefined) {
+    if (!(await setCentralStock(userId, centralStockEnabled))) return posErrorResponse("central_stock_goods_only", 409);
+    settings = await getPosShopSettings(userId);
+  }
   return NextResponse.json({ data: settings });
 }

@@ -138,6 +138,12 @@ export async function collectStorageManifest(
     `SELECT image_url AS url FROM pos_products WHERE user_id = $1 AND image_url IS NOT NULL`,
     userId, menu, "pos_product_image", raw);
 
+  // T17 (0117) — รูปรุ่นและรูปสี อยู่ bucket เดียวกับรูปสินค้า
+  await collectFromUrls(client,
+    `SELECT image_url AS url FROM stock_models WHERE user_id = $1 AND image_url IS NOT NULL
+     UNION ALL SELECT image_url FROM stock_colors WHERE user_id = $1 AND image_url IS NOT NULL`,
+    userId, menu, "pos_product_image", raw);
+
   await collectFromUrls(client,
     `SELECT image_url AS url FROM pos_combos WHERE user_id = $1 AND image_url IS NOT NULL`,
     userId, menu, "pos_combo_image", raw);

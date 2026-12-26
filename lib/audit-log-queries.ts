@@ -17,6 +17,7 @@ export const IMPORTANT_ACTIONS = [
   "cashier_pin_set",
   "cashier_pin_cleared",
   "cashier_pin_failed",
+  "stock_model_updated",
 ] as const;
 
 const LABELS: Record<string, string> = {
@@ -42,6 +43,10 @@ const LABELS: Record<string, string> = {
   purchase_received: "รับของเข้า",
   product_stock_counted: "ตรวจนับสินค้า",
   attendance_adjusted: "แก้เวลาเข้างาน",
+  stock_model_created: "สร้างรุ่นสินค้า",
+  stock_model_updated: "แก้รุ่นสินค้า",
+  stock_color_created: "เพิ่มสี",
+  stock_color_updated: "แก้สี",
 };
 
 export type AuditEntry = {
@@ -75,6 +80,15 @@ function summarize(action: string, d: Record<string, unknown>): string {
       return `${d.name ?? ""} ${Number(d.before ?? 0)} → ${Number(d.after ?? 0)} ${d.unit ?? ""}`;
     case "purchase_received":
       return `${d.documentNo ?? ""} ${money(d.total)}${d.expenseRecorded === false && Number(d.total) > 0 ? " · ไม่ได้ลงรายจ่าย" : ""}`;
+    case "stock_model_updated": {
+      const changes = Array.isArray(d.priceChanges) ? (d.priceChanges as { size: string; before: string | null; after: string | null }[]) : [];
+      const price = (v: string | null) => (v === null ? "รอราคา" : money(v));
+      return [`${d.code ?? ""} ${d.name ?? ""}`, ...changes.map((c) => `${c.size} ${price(c.before)} → ${price(c.after)}`)].join(" · ");
+    }
+    case "stock_model_created":
+    case "stock_color_created":
+    case "stock_color_updated":
+      return `${d.code ?? ""} ${d.name ?? ""}`;
     case "pos_orders_closed_paid":
       return `${d.count ?? 0} ออเดอร์`;
     case "cashier_pin_set":
