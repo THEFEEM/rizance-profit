@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import type { PoolClient } from "pg";
 import { pool } from "@/lib/db";
 import { getDayCutoffHour } from "@/lib/pos-settings-queries";
@@ -306,6 +307,74 @@ export class PosCampaignRejectedError extends Error {
   }
 }
 
+/**
+ * รหัสการขายนี้มีบิลอยู่แล้ว แต่คืนบิลเดิมเป็น "สำเร็จ" ไม่ได้ (0118)
+ *   ตะกร้า/วิธีจ่ายเปลี่ยนไปจากครั้งแรก หรือบิลนั้นถูกยกเลิกแล้ว
+ * → ให้พนักงานเลือกเอง ห้ามเปิดบิลใหม่หรือทิ้งรายการที่แก้ไปแบบเงียบๆ
+ */
+export class PosBillAlreadySavedError extends Error {
+  constructor(public readonly bill: PosBill) {
+    super(`bill already saved: ${bill.billNo}`);
+    this.name = "PosBillAlreadySavedError";
+  }
+}
+
+/** ลายนิ้วมือของคำขอ — ทุกอย่างที่ส่งมา ยกเว้นตัวรหัสเอง */
+function requestHash(input: ClosePosBillInput): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ ...input, clientRequestId: undefined }))
+    .digest("hex");
+}
+
+/**
+ * บิลเดิมของรหัสนี้ (ถ้ามี) — เรียกหลัง lockShopUser เท่านั้น:
+ * คำขอซ้ำที่มาพร้อมกันจะรอล็อกจนใบแรก COMMIT แล้วจึงเห็นบิลที่นี่
+ */
+async function findSavedBill(
+  client: PoolClient,
+  userId: string,
+  input: ClosePosBillInput,
+): Promise<ClosePosBillResult | null> {
+  const { rows } = await client.query<BillRow & { client_request_hash: string }>(
+    `SELECT id, user_id, bill_no, status, total_amount::text, payment_method,
+            entry_date::text, income_entry_id, created_at, client_request_hash
+       FROM pos_bills WHERE user_id = $1 AND client_request_id = $2`,
+    [userId, input.clientRequestId],
+  );
+  if (!rows[0]) return null;
+  const bill = mapBill(rows[0]);
+  if (bill.status !== "paid" || rows[0].client_request_hash !== requestHash(input)) {
+    throw new PosBillAlreadySavedError(bill);
+  }
+
+  const { rows: itemRows } = await client.query<BillItemRow>(
+    `SELECT id, bill_id, product_id, product_name, unit_sell_price::text, unit_cost_price::text,
+            quantity::text, line_total::text, line_cost::text, sort_order, note
+       FROM pos_bill_items WHERE bill_id = $1 ORDER BY sort_order`,
+    [bill.id],
+  );
+  const { rows: payments } = await client.query<ClosePosBillResult["payments"][number]>(
+    `SELECT id, bill_id AS "billId", method, amount::text, income_entry_id AS "incomeEntryId",
+            sort_order AS "sortOrder"
+       FROM pos_bill_payments WHERE bill_id = $1 ORDER BY sort_order`,
+    [bill.id],
+  );
+  const { rows: orders } = await client.query<{ order_no: string }>(
+    "SELECT order_no FROM pos_orders WHERE user_id = $1 AND bill_id = $2 LIMIT 1",
+    [userId, bill.id],
+  );
+  return {
+    replayed: true,
+    // ใบแรกคืนเลขคิวเฉพาะบิลที่สร้างคิวใหม่
+    orderNo: input.linkOrderId ? undefined : orders[0]?.order_no,
+    bill,
+    items: itemRows.map(mapBillItem),
+    payments,
+    cash: settleCash(payments, input.cashReceived),
+    negativeStockProductIds: [],
+  };
+}
+
 export async function closePosBill(
   userId: string,
   input: ClosePosBillInput,
@@ -329,6 +398,13 @@ export async function closePosBill(
     await client.query("BEGIN");
 
     await lockShopUser(client, userId);
+    if (input.clientRequestId) {
+      const saved = await findSavedBill(client, userId, input);
+      if (saved) {
+        await client.query("COMMIT");
+        return saved;
+      }
+    }
     await assertPosSubscription(client, userId);
 
     let roundOrderIds: string[] = [];
@@ -713,8 +789,8 @@ export async function closePosBill(
          (user_id, bill_no, status, total_amount, payment_method, entry_date,
           partner_id, partner_name, partner_regular_total, partner_paid_total,
           partner_discount_amount, partner_cost_total, partner_contribution, voucher_id,
-          cashier_employee_id, cashier_name)
-       VALUES ($1, $2, 'paid', $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+          cashier_employee_id, cashier_name, client_request_id, client_request_hash)
+       VALUES ($1, $2, 'paid', $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
        RETURNING id, user_id, bill_no, status, total_amount::text, payment_method,
          entry_date::text, income_entry_id, created_at`,
       [
@@ -730,6 +806,8 @@ export async function closePosBill(
         voucherApplied?.voucher.id ?? null,
         opts?.cashier?.employeeId ?? null,
         opts?.cashier?.name ?? null,
+        input.clientRequestId ?? null,
+        input.clientRequestId ? requestHash(input) : null,
       ],
     );
     const bill = billRows[0];

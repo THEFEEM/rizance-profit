@@ -9,6 +9,7 @@ import { getDayCutoffHour } from "@/lib/pos-settings-queries";
 import { closePosBillSchema, listPosBillsQuerySchema } from "@/lib/pos-validation";
 import { listPosBillsByDate } from "@/lib/pos-bill-queries";
 import {
+  PosBillAlreadySavedError,
   PosCashInsufficientError,
   PosEmptyCartError,
   PosOrderLinkFailedError,
@@ -79,14 +80,18 @@ export async function POST(req: NextRequest) {
   try {
     const result = await closePosBill(userId, parsed.data, undefined, { cashier });
     // A10 (T13) — ส่วนลดเกินเกณฑ์ → แจ้งเจ้าของ (หลัง COMMIT แล้ว · ล้มไม่กระทบบิล)
-    await notifyDiscountIfOverLimit(userId, result.bill.id).catch((err) =>
-      console.error("[pos-bills] discount alert failed", { billId: result.bill.id, err }),
-    );
+    // คำขอซ้ำ (0118) → ใบแรกแจ้งไปแล้ว ไม่แจ้งอีก
+    if (!result.replayed) {
+      await notifyDiscountIfOverLimit(userId, result.bill.id).catch((err) =>
+        console.error("[pos-bills] discount alert failed", { billId: result.bill.id, err }),
+      );
+    }
 
     return NextResponse.json(
       {
         data: {
           bill: result.bill,
+          replayed: result.replayed,
           orderNo: result.orderNo,
           items: result.items,
           // เงินสด (12 ก.ย. 2569) — due/received/เงินทอน ที่ server คำนวณ · undefined เมื่อไม่ใช่เงินสด
@@ -106,9 +111,17 @@ export async function POST(req: NextRequest) {
               : undefined,
         },
       },
-      { status: 201 },
+      { status: result.replayed ? 200 : 201 },
     );
   } catch (err) {
+    // รหัสการขายนี้มีบิลแล้ว แต่รายการเปลี่ยน/บิลถูกยกเลิก (0118) → POS ให้พนักงานเลือก
+    if (err instanceof PosBillAlreadySavedError) {
+      const { id, billNo, status, totalAmount, paymentMethod, createdAt } = err.bill;
+      return NextResponse.json(
+        { error: "bill_already_saved", data: { id, billNo, status, totalAmount, paymentMethod, createdAt } },
+        { status: 409 },
+      );
+    }
     if (err instanceof PosProductNotFoundError) {
       return posNotFoundResponse();
     }

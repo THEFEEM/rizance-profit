@@ -48,6 +48,8 @@ const cartCombo = z.object({
 
 export const closePosBillSchema = z
   .object({
+    /** กันบิลซ้ำ (0118) — ไม่บังคับ เพื่อให้ POS เวอร์ชันเก่ายังขายได้ */
+    clientRequestId: z.string().uuid().optional(),
     items: z.array(cartLine),
     combos: z.array(cartCombo).max(20).optional(),
     surcharges: z.array(surcharge).max(3).optional(),

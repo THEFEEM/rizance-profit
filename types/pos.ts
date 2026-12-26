@@ -83,6 +83,11 @@ export type PosBillItem = {
 };
 
 export type ClosePosBillInput = {
+  /**
+   * กันบิลซ้ำ (0118) — รหัสประจำการขายจาก POS · ส่งรหัสเดิมซ้ำ = ได้บิลเดิม
+   * ไม่ส่ง = POS เวอร์ชันเก่า/caller ภายใน → ปิดบิลแบบเดิม
+   */
+  clientRequestId?: string;
   items: { productId: string; qty: number; modifierIds?: string[]; note?: string }[];
   /**
    * คอมโบ (0071) — ราคาและรายการสินค้าอ่านจาก DB ฝั่งเซิร์ฟเวอร์
@@ -155,6 +160,8 @@ export type PosModifierGroup = {
 };
 
 export type ClosePosBillResult = {
+  /** true = บิลนี้ถูกบันทึกไปแล้วจากคำขอก่อนหน้า (0118) — ไม่มีอะไรถูกเขียนเพิ่ม */
+  replayed?: boolean;
   orderNo?: string;
   bill: PosBill;
   items: PosBillItem[];
